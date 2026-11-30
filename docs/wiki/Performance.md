@@ -118,6 +118,7 @@ Beyond raw I/O performance, Gamma Lake addresses requirements that pure Parquet 
 | Parallel reads                      |      ❌       |     ✅     |
 | ACID transactions                   |      ❌       |     ✅     |
 
-Concurrent writes are safe: a write that conflicts with another is rolled back and run again. Writers conflict
-whenever their commits overlap, even when they add different features, and a write that runs again writes its data
-again; see "Concurrent writers" in the README.
+A write that conflicts with another is rolled back and run again. Writers conflict whenever their commits overlap, even
+when they add different features, and a write that runs again writes its data again. Writes from several processes
+that add index rows also need a lake-wide lock, or the rows added first with `add_index_rows`; otherwise the tables can
+end up misaligned. See "Concurrent writers" in the README.

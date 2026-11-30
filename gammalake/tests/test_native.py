@@ -151,7 +151,7 @@ def test_native_read_rejects_feature_predicates_before_scanning_tables(lake_path
         native.Lake(lake_path).read(["f1"], None, [[("f1", "==", pa.array([1.0]))]])
 
 
-def test_reads_release_the_gil(lake_path):
+def test_concurrent_reads_from_threads_agree(lake_path):
     lake = NativeLake(lake_path)
     expected = lake.read(["f1", "f3"])
     with ThreadPoolExecutor(4) as pool:
@@ -160,15 +160,20 @@ def test_reads_release_the_gil(lake_path):
         assert_frame_equal(result, expected)
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+needs_fork = pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+
+
 def assert_fails_in_forked_child(op):
     pid = os.fork()
     if pid == 0:
+        # Whatever op raises, the child must not return into the copy of pytest it inherited.
+        code = 2
         try:
             op()
         except RuntimeError as error:
-            os._exit(0 if "forked" in str(error) else 1)
-        os._exit(2)
+            code = 0 if "forked" in str(error) else 1
+        finally:
+            os._exit(code)
     deadline = time.monotonic() + 60
     while (status := os.waitpid(pid, os.WNOHANG))[0] == 0:
         if time.monotonic() > deadline:
@@ -178,12 +183,14 @@ def assert_fails_in_forked_child(op):
     assert os.waitstatus_to_exitcode(status[1]) == 0
 
 
+@needs_fork
 def test_reads_in_a_forked_child_fail(lake_path):
     lake = NativeLake(lake_path)
     lake.read(["f1"])
     assert_fails_in_forked_child(lambda: lake.read(["f1"]))
 
 
+@needs_fork
 def test_writes_in_a_forked_child_fail_while_the_parent_writes(tmp_path):
     """The child inherits the in-process write lock held by a parent thread that it lacks."""
     locked, release = threading.Event(), threading.Event()
@@ -375,6 +382,34 @@ def test_sub_microsecond_numpy_bounds_compare_as_polars_compares_them(tmp_path):
     fs.add_features(pl.DataFrame({"timestamp": np.arange(-3, 3).astype("datetime64[us]"), "symbol": ["A"] * 6, "f": range(6)}))
     everything = fs.read(["f"])
     for bound in np.array([-1500, -1, 500, 1500], dtype="datetime64[ns]"):
+        assert_frame_equal(fs.read(["f"], start=bound), everything.filter(pl.col("timestamp") >= bound))
+        assert_frame_equal(fs.read(["f"], end=bound), everything.filter(pl.col("timestamp") <= bound))
+
+
+@pytest.mark.parametrize(
+    "key_type,keys,bounds",
+    [
+        (
+            pl.Date,
+            [dt.date(2024, 1, d) for d in (1, 2, 3)],
+            [
+                dt.datetime(2024, 1, 2),
+                dt.datetime(2024, 1, 2, 12),
+                dt.datetime(2024, 1, 2, 12, tzinfo=dt.UTC),
+                dt.datetime(2024, 1, 1, 20, tzinfo=ZoneInfo("America/New_York")),
+                np.datetime64("2024-01-02T00:00:00.000000001", "ns"),
+            ],
+        ),
+        (pl.Int64, [1, 2, 3], [1.5, 2.0, -0.5, np.float32(2.5), float("nan"), float("inf"), float("-inf"), 1e300]),
+    ],
+)
+def test_bounds_of_another_type_select_what_polars_selects(tmp_path, key_type, keys, bounds):
+    """0.2 filtered with ``pl.col(primary_sort_key) >= start``, so a date key compares with a datetime and an integer key with a float."""
+    schema = pa.schema([("timestamp", pl.Series(dtype=key_type).to_arrow().type), ("symbol", pa.string())])
+    fs = GammaFeatureLake(base_path=str(tmp_path)).initialize(ArrowSchema.make(schema))
+    fs.add_features(pl.DataFrame({"timestamp": pl.Series(keys, dtype=key_type), "symbol": ["A"] * 3, "f": [1.0, 2.0, 3.0]}))
+    everything = fs.read(["f"])
+    for bound in bounds:
         assert_frame_equal(fs.read(["f"], start=bound), everything.filter(pl.col("timestamp") >= bound))
         assert_frame_equal(fs.read(["f"], end=bound), everything.filter(pl.col("timestamp") <= bound))
 
@@ -855,6 +890,28 @@ def test_as_of_on_a_string_key_is_unsupported(tmp_path):
     assert lake.index().is_empty() and lake.latest_features().is_empty()
 
 
+def test_as_of_params_that_a_read_would_reject_are_rejected_on_write(tmp_path):
+    """0.2 stored any ``params`` and passed them to ``join_asof`` when the feature was read."""
+    fs = GammaFeatureLake(base_path=str(tmp_path)).initialize()
+    with pytest.raises(ValueError, match="as-of strategy must be backward, forward or nearest"):
+        fs.add_as_of_features(frame([1], ["A"], a=1), params={"strategy": "linear"})
+    with pytest.raises(UnsupportedError, match='as-of parameter "window"'):
+        fs.add_as_of_features(frame([1], ["A"], a=1), params={"window": 5})
+    assert fs.feature_metadata_frame().collect().is_empty()
+
+
+def test_copy_and_merge_overlaps_read_the_same(tmp_path):
+    """Point72/gamma-lake#46: a copy-mode overlap dropped the rows after the range it overwrote, which merge keeps."""
+    reads = {}
+    for mode in ("copy", "merge"):
+        fs = GammaFeatureLake(base_path=str(tmp_path / mode)).initialize()
+        fs.add_features(frame([1, 2, 3], ["A", "B"], f1=1, f2=2))
+        fs.add_features(frame([2], ["A"], f1=100), overlap_mode=mode)
+        reads[mode] = fs.read(["f1", "f2"])
+    assert_frame_equal(reads["copy"], reads["merge"])
+    assert reads["copy"].filter(pl.col("timestamp") == ts(3))["f1"].to_list() == [3.0, 3.1]
+
+
 def test_a_float_sort_key_is_rejected(tmp_path):
     schema = pa.schema([("t", pa.int64()), ("x", pa.float64())])
     with pytest.raises(ValueError, match="invalid argument"):
@@ -956,6 +1013,9 @@ def test_compression_and_target_file_size_move_to_delta_options(tmp_path):
         )
     assert record[0].filename == __file__
     assert fs.delta_options == DeltaOptions(compression="gzip", target_file_size=1024, storage_options={"k": "v"})
+    with pytest.warns(DeprecationWarning, match="moved to delta_options") as read:
+        assert (fs.compression, fs.target_file_size) == ("gzip", 1024)
+    assert read[0].filename == __file__
     with pytest.raises(ValueError, match="both directly and in delta_options"):
         GammaFeatureLake(base_path=str(tmp_path), compression="gzip", delta_options={"compression": "zstd"})
 

@@ -314,6 +314,16 @@ fn register_object_stores() {
     });
 }
 
+/// `url` without its query, fragment and password, which may hold credentials such as an
+/// Azure SAS token.
+fn redacted(url: &Url) -> String {
+    let mut url = url.clone();
+    url.set_query(None);
+    url.set_fragment(None);
+    let _ = url.set_password(None);
+    url.to_string()
+}
+
 impl DeltaStore {
     /// A store rooted at `base`, a local path or URL, which need not exist yet.
     pub fn new(base: &str, options: DeltaOptions) -> Result<Self> {
@@ -328,12 +338,14 @@ impl DeltaStore {
             Ok(mut url) if url.scheme().len() > 1 && url.scheme() != "file" => {
                 if url.query().is_some() || url.fragment().is_some() {
                     return Err(Error::InvalidArgument(format!(
-                        "lake URL {base:?} must not have a query or fragment"
+                        "lake URL {:?} must not have a query or fragment",
+                        redacted(&url)
                     )));
                 }
                 if url.path().contains('%') {
                     return Err(Error::InvalidArgument(format!(
-                        "lake URL {base:?} contains '%', which is not supported"
+                        "lake URL {:?} contains '%', which is not supported",
+                        redacted(&url)
                     )));
                 }
                 if !url.path().ends_with('/') {

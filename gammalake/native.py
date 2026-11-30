@@ -156,6 +156,39 @@ def _coerce(column: str, dtype: pl.DataType, value: Any) -> Any:
     return value
 
 
+_ALL_ROWS = object()
+_NO_ROWS = object()
+
+
+def _window_bound(dtype: pl.DataType, op: str, value: Any) -> Any:
+    """``value`` as a ``dtype`` bound that selects, with ``op``, the rows Polars selects, and so 0.2.
+
+    Polars compares a date with a datetime as midnight, in UTC when the datetime is zoned, and
+    an integer with a float as a float, where NaN is above every number. Returns ``_ALL_ROWS``
+    or ``_NO_ROWS`` when no bound of ``dtype`` selects the same rows.
+    """
+    if dtype == pl.Date and (isinstance(value, dt.datetime) or (isinstance(value, np.datetime64) and not np.isnat(value))):
+        if isinstance(value, np.datetime64):
+            day = value.astype("datetime64[D]")
+            exact, date = bool(value == day), day.item()
+        else:
+            if value.tzinfo is not None:
+                value = value.astimezone(dt.UTC)
+            exact, date = value.time() == dt.time() and getattr(value, "nanosecond", 0) == 0, value.date()
+        return date + dt.timedelta(days=1) if op == ">=" and not exact else date
+    if not (dtype.is_integer() and isinstance(value, float | np.floating)):
+        return value
+    value = float(value)
+    low, high = pl.select(dtype.min().alias("low"), dtype.max().alias("high")).row(0)
+    if op == ">=":
+        if math.isnan(value) or value > high:
+            return _NO_ROWS
+        return _ALL_ROWS if value < low else math.ceil(value)
+    if math.isnan(value) or value > high:
+        return _ALL_ROWS
+    return _NO_ROWS if value < low else math.floor(value)
+
+
 def _encode(column: str, dtype: pl.DataType, values: Sequence[Any]) -> pa.Array:
     coerced = [_coerce(column, dtype, v) for v in values]
     try:
@@ -483,11 +516,18 @@ class NativeLake:
         return self._index_schema
 
     def _window(self, start, end) -> list[list[Term]]:
-        bounds = [
-            (self.primary_sort_key, op, _encode(self.primary_sort_key, self._index_schema[self.primary_sort_key], [value]))
-            for op, value in ((">=", start), ("<=", end))
-            if value is not None
-        ]
+        key = self.primary_sort_key
+        dtype = self._index_schema[key]
+        bounds = []
+        for op, value in ((">=", start), ("<=", end)):
+            if value is None:
+                continue
+            value = _window_bound(dtype, op, value)
+            if value is _NO_ROWS:
+                # No key is at least 1 and at most 0.
+                return [[(key, ">=", _encode(key, dtype, [1])), (key, "<=", _encode(key, dtype, [0]))]]
+            if value is not _ALL_ROWS:
+                bounds.append((key, op, _encode(key, dtype, [value])))
         return [bounds]
 
     def read_schema(self, features: list[str], targets: list[str] | None = None) -> pl.Schema:

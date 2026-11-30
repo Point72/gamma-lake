@@ -224,7 +224,13 @@ fn a_commit_through_a_stale_handle_conflicts_and_writes_nothing() {
         columns.push(Arc::new(Float64Array::from(vec![3.0])));
         RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap()
     };
-    let mutations = ["append", "append_merging", "merge", "set_column_metadata"];
+    let mutations = [
+        "append",
+        "append_merging",
+        "merge",
+        "set_column_metadata",
+        "restore",
+    ];
     for (_dir, store) in stores() {
         runtime().block_on(async {
             store
@@ -235,6 +241,7 @@ fn a_commit_through_a_stale_handle_conflicts_and_writes_nothing() {
                 )
                 .await
                 .unwrap();
+            let created = tick();
             for (i, mutation) in mutations.into_iter().enumerate() {
                 let stale = store.open("t").await.unwrap().unwrap();
                 let fresh = store.open("t").await.unwrap().unwrap();
@@ -249,6 +256,7 @@ fn a_commit_through_a_stale_handle_conflicts_and_writes_nothing() {
                         .merge(narrow(&[1], &[20.0]), &["k".into()], &["f".into()])
                         .await
                         .err(),
+                    "restore" => stale.restore(created).await.err(),
                     _ => stale
                         .set_column_metadata("f", HashMap::from([("a".into(), "b".into())]))
                         .await
@@ -325,6 +333,13 @@ fn delta_store_locations_and_secrets() {
     );
     assert!(delta_store("s3://bucket/50%25").is_err());
     assert!(delta_store("s3://bucket/lake#x").is_err());
+    for url in [
+        "abfss://c@acct.dfs.core.windows.net/lake?sv=1&sig=hunter2",
+        "s3://key:hunter2@bucket/50%25",
+    ] {
+        let err = delta_store(url).unwrap_err().to_string();
+        assert!(!err.contains("hunter2"), "{err}");
+    }
 }
 
 #[test]

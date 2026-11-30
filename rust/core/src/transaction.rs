@@ -12,7 +12,7 @@ use arrow::datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit};
 use crate::error::{after, Error, Result};
 use crate::lake::Lake;
 use crate::store::{now_micros, CreateOptions, Entangled};
-use crate::write::{assemble, Commits};
+use crate::write::{assemble, backoff, Commits};
 
 /// Characters of an error message the log keeps.
 const MAX_ERROR_CHARS: usize = 2000;
@@ -222,7 +222,10 @@ impl Lake {
                         return Ok(false);
                     }
                     match table.revert(commits.tag(), read).await {
-                        Err(Error::Conflict { .. }) if attempt < ATTEMPTS => attempt += 1,
+                        Err(Error::Conflict { .. }) if attempt < ATTEMPTS => {
+                            tokio::time::sleep(backoff(attempt as u32)).await;
+                            attempt += 1;
+                        }
                         result => return result,
                     }
                 }
@@ -282,7 +285,10 @@ impl Lake {
                 }
             };
             match result {
-                Err(Error::Conflict { .. }) if attempt < ATTEMPTS => attempt += 1,
+                Err(Error::Conflict { .. }) if attempt < ATTEMPTS => {
+                    tokio::time::sleep(backoff(attempt as u32)).await;
+                    attempt += 1;
+                }
                 result => return result,
             }
         }

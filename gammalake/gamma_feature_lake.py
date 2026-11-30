@@ -153,6 +153,18 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
         """Convenience method to find the correct path for this feature store's transaction log table"""
         return os.path.join(self.base_path, self.transaction_log_path)
 
+    @property
+    def compression(self) -> str:
+        """Deprecated: ``delta_options.compression``."""
+        _warn_moved(["compression"])
+        return self.delta_options.compression
+
+    @property
+    def target_file_size(self) -> int | None:
+        """Deprecated: ``delta_options.target_file_size``."""
+        _warn_moved(["target_file_size"])
+        return self.delta_options.target_file_size
+
     def _apply_filters_to_lazy_frame(self, df: pl.LazyFrame, start: Comparable | None = None, end: Comparable | None = None) -> pl.LazyFrame:
         """Apply optional filters to a lazyframe, and return it"""
         if start is not None:

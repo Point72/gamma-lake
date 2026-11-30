@@ -32,12 +32,14 @@ checks: check
 .PHONY: test tests test-ci tests-ci
 test:  ## run the tests
 	cargo llvm-cov nextest --workspace --cobertura --output-path coverage.xml
+	cargo test --doc --workspace
 
 # alias
 tests: test
 
 coverage:  ## run the tests and collect lcov coverage
 	cargo llvm-cov nextest --workspace --lcov --output-path coverage
+	cargo test --doc --workspace
 
 .PHONY: dist publish
 dist:  ## create dist

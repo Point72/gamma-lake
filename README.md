@@ -295,12 +295,15 @@ transaction's current status is its row with the latest `updated_at`. If a write
 tables, it is recorded as `failed`, its commits are undone on each table it committed to, and it is recorded as
 `rolled_back`; the write then fails as if it had committed nothing. Tables it created are left in place,
 unreferenced, so reads never see them. A write [run again](#concurrent-writers) after a conflict records each attempt
-as a transaction of its own.
+as a transaction of its own. A `failed` or `rolled_back` row that cannot be written, even after waiting and retrying,
+is not reported, as the write raises its own error, so the log can still show such a write as `pending`.
 
 Rollback identifies the failed write's commits by transaction id and preserves unrelated writers' commits. If the
-write cannot be undone without removing another writer's changes, no table is reverted; it remains `failed` and raises
-`PartialWriteError` naming the affected tables. Other operations, such as `annotate`,
-`consolidate_feature_groups` and runtime-feature methods, are not logged.
+write cannot be undone without removing another writer's changes, it is not rolled back; it remains `failed` and raises
+`PartialWriteError` naming the affected tables. Every table is checked before any is reverted, so this normally leaves
+the tables as the write left them; a table that another writer changes while the rollback runs stops it there, after
+the tables already reverted. Other operations, such as `annotate`, `consolidate_feature_groups` and runtime-feature
+methods, are not logged.
 
 ## Documentation
 

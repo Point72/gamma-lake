@@ -722,7 +722,7 @@ const MAX_BACKOFF: Duration = Duration::from_secs(1);
 
 /// The random wait after attempt number `attempt` at a write conflicted, so that writers
 /// that conflicted do not run again in step.
-fn backoff(attempt: u32) -> Duration {
+pub(crate) fn backoff(attempt: u32) -> Duration {
     let longest = BACKOFF
         .saturating_mul(2u32.saturating_pow(attempt - 1))
         .min(MAX_BACKOFF);

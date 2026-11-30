@@ -8,14 +8,15 @@ column types differently and rejects others; see [Column types](#column-types).
 
 Wheels contain the compiled core and are built for Linux (x86_64 and aarch64) and macOS (arm64). Other platforms
 [build from source](Build-from-Source), which needs a Rust toolchain. `ray` and `deltalake` are no longer dependencies,
-and the `ray` extra is gone.
+and the `ray` extra is gone. `numpy` is a new dependency, and `pyarrow` 16 and `polars-io-tools` 0.2.6 are the minimum
+versions.
 
 ## `GammaFeatureLake` fields
 
 Passing a removed field raises a pydantic `ValidationError` (`Extra inputs are not permitted`). `compression` and
 `target_file_size` still work, with a `DeprecationWarning`, and are moved into `delta_options`, whether they are
-passed to the constructor, assigned or passed to `model_copy(update=...)`. Unlike 0.2's, `model_copy(update=...)`
-validates the update, as the constructor validates its arguments.
+passed to the constructor, assigned or passed to `model_copy(update=...)`; reading them returns the values in
+`delta_options`. Unlike 0.2's, `model_copy(update=...)` validates the update, as the constructor validates its arguments.
 
 | 0.2                       | 0.3                                                                                                                            |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
@@ -31,7 +32,9 @@ validates the update, as the constructor validates its arguments.
 | 0.2                                                      | 0.3                                                                                                   |
 | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | `add_features(df, metadata=...)` and the other `add_*`   | `metadata` is removed; writes go to the latest version of each feature. `comments` and `tags` are new |
-| `add_features(df, owner, metadata, overlap_mode)`        | The third positional argument is now `overlap_mode`; pass arguments after `df` by keyword             |
+| `add_*(..., owner, metadata, overlap_mode)`              | `overlap_mode` takes the place of `metadata` after `owner`; pass arguments after `df` by keyword      |
+| `add_*` and `add_index_rows` return a list               | They return `None`                                                                                    |
+| `add_as_of_features(df, params)`                         | `params` are checked as the feature is written, not when it is read; see [Errors](#errors)            |
 | `add_*` and `add_index_rows` with a Ray object reference | Pass a `polars.DataFrame`                                                                             |
 | `switch`, `wait` and `get`                               | Removed with Ray                                                                                      |
 
@@ -49,17 +52,17 @@ validates the update, as the constructor validates its arguments.
 
 The core stores Arrow types that Delta supports, and converts or rejects the rest:
 
-| Column                                     | 0.3                                                                                                              |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
-| Sort key: float, time, duration or struct  | Rejected by `initialize`                                                                                         |
-| Sort key: unsigned integer                 | Stored as the signed integer of the same width                                                                   |
-| Sort key: dictionary or categorical        | Stored as string                                                                                                 |
-| Sort key or feature: `ns` or `ms` datetime | Stored as `us`; a value with sub-microsecond precision raises `UnsupportedError`                                 |
-| Sort key or feature: zoned datetime        | Stored as UTC                                                                                                    |
-| Feature: time or duration                  | Rejected with `UnsupportedError`                                                                                 |
-| Feature: array                             | Stored as list                                                                                                   |
-| Feature: categorical or enum               | Stored as string                                                                                                 |
-| Feature written with a new type            | Cast to the stored type; a value the cast would change, such as `3.5` into an integer, raises `UnsupportedError` |
+| Column                                     | 0.3                                                                                                                                                                                                                                              |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Sort key: float, time, duration or struct  | Rejected by `initialize`; writes to a lake 0.2 created with a float sort key raise `UnsupportedError`, as do as-of and sparse reads matched on one                                                                                               |
+| Sort key: unsigned integer                 | Stored as the signed integer of the same width                                                                                                                                                                                                   |
+| Sort key: dictionary or categorical        | Stored as string                                                                                                                                                                                                                                 |
+| Sort key or feature: `ns` or `ms` datetime | Stored as `us`; a value with sub-microsecond precision raises `UnsupportedError`                                                                                                                                                                 |
+| Sort key or feature: zoned datetime        | Stored as UTC                                                                                                                                                                                                                                    |
+| Feature: time or duration                  | Rejected with `UnsupportedError`                                                                                                                                                                                                                 |
+| Feature: array                             | Stored as list                                                                                                                                                                                                                                   |
+| Feature: categorical or enum               | Stored as string                                                                                                                                                                                                                                 |
+| Feature written with a new type            | Appends and merges cast to the stored type; a value the cast would change, such as `3.5` into an integer, raises `UnsupportedError`. A copy-mode overlap stores the feature at the wider of the two types, as concatenating them in Polars would |
 
 0.2 stored `ns` and `ms` datetime, time and duration features as integers and recorded their types in the Delta table
 description. 0.3 reads them with those types, as 0.2 does, and writes them the same way, including the copies that
@@ -70,10 +73,13 @@ them raises `UnsupportedError`.
 ## Errors
 
 A write that loses a race with another writer is rolled back, leaving the tables it created unreferenced, and is run
-again, planned anew from the lake as the other writer left it, up to 10 times in all. Every write commits to the shared
-metadata tables, so writers conflict even when they add different features; the retries let them all succeed, as in 0.2,
-but each retry writes the data again. Two writers adding the same new feature both succeed too, but where 0.2 recorded
-both as version 0, the one that runs again writes to the feature as any later write would, for example as a new version.
+again, planned anew from the lake as the other writer left it, up to 10 times in all. Writes that add features commit to
+the shared metadata tables, so writers conflict even when they add different features; the retries let them all succeed,
+as in 0.2, but each retry writes the data again. A write that adds no index rows does not commit to the index, though,
+so it cannot see index rows that another process adds meanwhile: writes from several processes that add index rows need
+a lake-wide lock, or the rows added first with `add_index_rows`, as "Concurrent writers" in the README describes. Two
+writers adding the same new feature both succeed too, but where 0.2 recorded both as version 0, the one that runs again
+writes to the feature as any later write would, for example as a new version.
 A write that conflicts on every attempt raises `ConflictError`, and can be run again. A write that fails otherwise is
 rolled back and, as in 0.2, raises the exception it failed with; a note names the step that failed. If the rollback
 cannot undo every commit, because another writer has since rewritten a table, the write raises `PartialWriteError`,
@@ -82,5 +88,11 @@ importable from `gammalake`. Errors that 0.2 raised from Polars or `deltalake` a
 or `RuntimeError`. I/O failures that come with an operating system error raise the matching `OSError` subclass, such as
 `PermissionError`, instead; others, such as object store errors, raise `RuntimeError`.
 
-The core's threads do not survive `fork`, so a lake constructed or used before a process forks raises `RuntimeError` in
-the child. Start child processes with the `spawn` or `forkserver` method.
+`add_as_of_features` checks `params`, the `join_asof` arguments that 0.2 passed on when the feature was read, as it
+writes: a `strategy` other than `backward`, `forward` or `nearest` raises `ValueError`, and arguments other than
+`strategy`, `tolerance` and `allow_exact_matches` raise `UnsupportedError` unless they cannot change the values read,
+such as `suffix`.
+
+The core's threads do not survive `fork`. Once a process has constructed or used a lake, lakes raise `RuntimeError` in
+any child it forks, including lakes constructed in the child. Start child processes with the `spawn` or `forkserver`
+method.

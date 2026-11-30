@@ -28,17 +28,17 @@ past 64 conjunctions are left out. `scan_index()`, `scan_feature_metadata()`, `s
 
 Both read and write the same lakes through the core, with different contracts:
 
-|                   | `GammaFeatureLake`                                                                      | `NativeLake`                                                                                      |
-| ----------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Intended use      | Configuration-driven use from Polars; the 0.2 API                                       | Direct access to the core, including from producers of any Arrow data                             |
-| Object            | Pydantic model; picklable; opens an initialized lake on construction and assignment     | Plain object; not picklable; opens the lake when constructed and raises if it is not initialized  |
-| Creating a lake   | `initialize(schema=None)`, defaulting to `timestamp` and `symbol` sort keys             | `NativeLake.create(base_path, index_schema)`                                                      |
-| Write input       | `polars.DataFrame`                                                                      | Any object with `__arrow_c_stream__`                                                              |
-| `add_*` arguments | `(df, owner, overlap_mode, comments, tags)`                                             | `(df, owner, overlap_mode, feature_params, comments, tags)`; pass arguments after `df` by keyword |
-| Reads             | `read(features or metadata frame, materialized=...)`                                    | `read`, `scan`, `read_arrow`, `read_versions` and `read_selected`, with matching `scan_*` methods |
-| Metadata          | `index`, `feature_metadata`, ... are table paths; `*_frame()` methods return LazyFrames | `index()`, `feature_metadata()`, ... return DataFrames; `scan_*()` methods return LazyFrames      |
-| Annotations       | `annotate(polars.DataFrame)`, `describe(metadata frame)`                                | `annotate(rows)`, `describe(feature names)`                                                       |
-| Options only here | `enable_runtime_computed_features`; deprecated `compression` and `target_file_size`     | `runtime_computed_features`, `batch_size`, `validate`                                             |
+|                   | `GammaFeatureLake`                                                                             | `NativeLake`                                                                                                                                 |
+| ----------------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Intended use      | Configuration-driven use from Polars; the 0.2 API                                              | Direct access to the core, including from producers of any Arrow data                                                                        |
+| Object            | Pydantic model; picklable; opens an initialized lake on construction and assignment            | Plain object; not picklable; opens the lake when constructed and raises if it is not initialized                                             |
+| Creating a lake   | `initialize(schema=None)`, defaulting to `timestamp` and `symbol` sort keys                    | `NativeLake.create(base_path, index_schema)`                                                                                                 |
+| Write input       | `polars.DataFrame`                                                                             | Any object with `__arrow_c_stream__`                                                                                                         |
+| `add_*` arguments | `(df, owner, overlap_mode, comments, tags)`, with `params` after `df` for `add_as_of_features` | As `GammaFeatureLake`, with `feature_params` after `overlap_mode` for `add_features` and `add_targets`; pass arguments after `df` by keyword |
+| Reads             | `read(features or metadata frame, materialized=...)`                                           | `read`, `scan`, `read_arrow`, `read_versions` and `read_selected`, with matching `scan_*` methods                                            |
+| Metadata          | `index`, `feature_metadata`, ... are table paths; `*_frame()` methods return LazyFrames        | `index()`, `feature_metadata()`, ... return DataFrames; `scan_*()` methods return LazyFrames                                                 |
+| Annotations       | `annotate(polars.DataFrame)`, `describe(metadata frame)`                                       | `annotate(rows)`, `describe(feature names)`                                                                                                  |
+| Options only here | `enable_runtime_computed_features`; deprecated `compression` and `target_file_size`            | `runtime_computed_features`, `batch_size`, `validate`                                                                                        |
 
 ## How reads work
 
