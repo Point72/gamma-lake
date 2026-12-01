@@ -39,7 +39,7 @@ dependencies = [
     "deltalake",
     "packaging",
     "polars>=1.33.1",
-    "polars-io-tools>=0.2.1,<0.3",
+    "polars-io-tools>=0.2.1,<0.4",
     "pyarrow>=10",
     "pydantic>=2",
     "typing-extensions>=4.4.0",
