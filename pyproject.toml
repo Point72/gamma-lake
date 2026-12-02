@@ -39,7 +39,7 @@ dependencies = [
     "numpy",
     "packaging",
     "polars>=1.33.1",
-    "polars-io-tools>=0.2.6,<0.3",
+    "polars-io-tools>=0.2.6,<0.4",
     "pyarrow>=16",
     "pydantic>=2",
 ]
