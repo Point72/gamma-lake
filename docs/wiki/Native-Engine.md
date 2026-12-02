@@ -62,10 +62,14 @@ A write splits its input by the feature table that holds the latest version of e
 - New features get a new table, padded with null rows so that it lines up with the index.
 - Input that overlaps stored rows replaces those features over the input's key range. In copy mode the features move to a
   new table; in merge mode the existing table is updated with a Delta merge.
+- A table that ever held a feature or target version is padded whenever the index grows inside its range, whatever the
+  signal type of the write, because any version in it is read by position. A feature or target write of a feature stored
+  as an as-of or sparse feature writes a new table that holds every index key up to its range, as the old table may not.
 
 The index and feature tables are written first and the metadata tables last, so a reader never sees a feature before its
-data. See [concurrent writers](https://github.com/Point72/gamma-lake#concurrent-writers) for writes from several
-processes.
+data. Writes are assumed not to overlap writes from other processes, and reads not to overlap writes; a read that does
+can see a write half done, with tables misaligned. See [concurrent writers](https://github.com/Point72/gamma-lake#concurrent-writers)
+for the lake-wide lock that writers in several processes, and readers that may overlap them, need.
 
 Each write is logged as `pending`, then `success`, in the transaction log. The core marks each commit it makes with the
 write's transaction id, in the Delta `commitInfo`, and records the version of each table it read. If the write fails

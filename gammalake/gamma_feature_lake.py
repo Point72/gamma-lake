@@ -84,7 +84,9 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
         repr=False,
         exclude=True,
         description="Called with the absolute path or URL of each table a write commits to; the context manager it returns is held "
-        "around that commit. Writers in several processes on an object store without atomic commits need one. Reads take no lock.",
+        "around that commit. Writers in several processes on an object store without atomic commits need one. Reads take no lock. "
+        "It is not a lake-wide lock: writes are assumed not to overlap writes from other processes, and reads not to overlap "
+        "writes, unless the caller holds one around each call; see 'Concurrent writers' in the README.",
     )
     _native: NativeLake | None = PrivateAttr(default=None)
 
@@ -479,9 +481,9 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
     def add_index_rows(self, df: pl.DataFrame) -> None:
         """Extend the global index without adding features.
 
-        No feature or table metadata is created. Dense feature tables are padded only where
-        the new rows overlap their covered range. Non-overlapping dense tables, as-of
-        tables, and sparse tables are left untouched.
+        No feature or table metadata is created. Tables holding a feature or target version are
+        padded where the new rows fall inside their covered range; other tables are left
+        untouched.
 
         Args:
             df: A DataFrame containing the sort-key columns. Other columns are ignored.

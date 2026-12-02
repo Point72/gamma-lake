@@ -91,9 +91,6 @@ const MAX_CONJUNCTIONS: usize = 64;
 pub struct FeatureTable {
     lake: Lake,
     features: Vec<SelectedFeature>,
-    /// `features`, each with the signal type and parameters of the first feature at its
-    /// address, so that reading a subset reads every table the same way.
-    reads: Vec<SelectedFeature>,
     schema: SchemaRef,
 }
 
@@ -111,24 +108,9 @@ impl FeatureTable {
     /// them.
     pub fn from_selected(lake: Lake, features: Vec<SelectedFeature>) -> Result<Self> {
         let schema = lake.read_selected_schema(&features)?;
-        let reads = features
-            .iter()
-            .map(|f| {
-                let first = features
-                    .iter()
-                    .find(|g| g.table_addr == f.table_addr)
-                    .expect("f is in features");
-                SelectedFeature {
-                    signal_type: first.signal_type.clone(),
-                    feature_params: first.feature_params.clone(),
-                    ..f.clone()
-                }
-            })
-            .collect();
         Ok(Self {
             lake,
             features,
-            reads,
             schema,
         })
     }
@@ -208,7 +190,7 @@ impl TableProvider for FeatureTable {
         let schema = Arc::new(self.schema.project(projection)?);
         Ok(Arc::new(FeatureTableExec::new(
             self.lake.clone(),
-            wanted.iter().map(|&i| self.reads[i].clone()).collect(),
+            wanted.iter().map(|&i| self.features[i].clone()).collect(),
             Dnf(dnf.unwrap_or_default()),
             pushed,
             columns,

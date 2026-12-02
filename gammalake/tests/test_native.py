@@ -856,22 +856,22 @@ def test_read_frame_pins_versions(tmp_path):
         fs.read(metadata.filter(pl.col("feature_name") == "f1"))
 
 
-def test_lazy_projection_keeps_how_a_table_is_read(tmp_path):
+def test_features_sharing_a_table_are_each_read_their_own_way(tmp_path):
     fs = GammaFeatureLake(base_path=str(tmp_path)).initialize()
-    fs.add_features(frame(range(1, 6), SYMBOLS, d=1))
-    fs.add_as_of_features(rows_frame([(1, "A"), (3, "B")], "a", 1).with_columns(b=pl.col("a") * 2), params={"strategy": "backward"})
-    fs.add_features(rows_frame([(2, "A")], "b", 5), overlap_mode="merge")
+    fs.add_features(frame(range(1, 6), SYMBOLS, a=1, b=2))
+    params = {"strategy": "backward", "allow_exact_matches": False}
+    fs.add_as_of_features(rows_frame([(2, "A"), (4, "B")], "a", 5), params=params, overlap_mode="merge")
     metadata = fs.feature_metadata_frame().collect()
-    rows = pl.concat([metadata.filter(pl.col("feature_name") == "a"), metadata.filter((pl.col("feature_name") == "b") & (pl.col("version") == 1))])
+    rows = pl.concat([metadata.filter((pl.col("feature_name") == "a") & (pl.col("version") == 1)), metadata.filter(pl.col("feature_name") == "b")])
     assert rows["table_addr"].n_unique() == 1 and rows["signal_type"].to_list() == ["as_of_feature", "feature"]
-    native = NativeLake(str(tmp_path))
-    eager = native.read_selected(rows).select("b", *KEYS).sort(KEYS)
-    assert not eager.equals(native.read_selected(rows[1:]).select("b", *KEYS).sort(KEYS))
-    assert_frame_equal(native.scan_selected(rows).select("b", *KEYS).collect().sort(KEYS), eager)
-    assert_frame_equal(fs.read(rows, materialized=False).select("b", *KEYS).collect().sort(KEYS), eager)
-    pinned = {"a": 0, "b": 1}
-    assert_frame_equal(native.scan_versions(pinned).select("b", *KEYS).collect().sort(KEYS), eager)
-    assert_frame_equal(native.scan(["a", "b"]).select("b", *KEYS).collect().sort(KEYS), native.read(["a", "b"]).select("b", *KEYS).sort(KEYS))
+    native = NativeLake(str(tmp_path), validate=True)
+    expected = reference_read(fs, rows)
+    for selected in (rows, rows.reverse()):
+        assert_frame_equal(native.read_selected(selected).select(expected.columns).sort(KEYS), expected)
+        assert_frame_equal(native.scan_selected(selected).select("b", *KEYS).collect().sort(KEYS), expected.select("b", *KEYS))
+    assert_frame_equal(fs.read(rows, materialized=False).collect().select(expected.columns).sort(KEYS), expected)
+    assert_frame_equal(native.scan_versions({"a": 1, "b": 0}).collect().select(expected.columns).sort(KEYS), expected)
+    assert_frame_equal(native.scan(["a", "b"]).select("b", *KEYS).collect().sort(KEYS), expected.select("b", *KEYS))
 
 
 def test_an_empty_selection_reads_the_index(tmp_path):
@@ -936,17 +936,21 @@ def test_zoned_features_are_stored_in_utc(tmp_path):
     assert_frame_equal(fs.read(["g"]).select(data.columns).sort(KEYS), data.with_columns(pl.col("g").dt.convert_time_zone("UTC")))
 
 
-def test_a_table_once_as_of_is_never_padded(tmp_path):
+def test_a_feature_write_of_an_as_of_feature_writes_an_aligned_table(tmp_path):
     fs = GammaFeatureLake(base_path=str(tmp_path)).initialize()
     fs.add_as_of_features(rows_frame([(1, "A"), (3, "B")], "x", 1), params={"strategy": "backward"})
+    # Index keys inside the as-of table's range, which it does not get.
+    fs.add_features(rows_frame([(1, "B"), (2, "A")], "y", 1))
     fs.add_features(rows_frame([(2, "A"), (3, "B")], "x", 2), overlap_mode="merge")
     fs.add_features(frame(range(4, 7), SYMBOLS, d=1))
-    metadata = fs.feature_metadata_frame().collect()
-    assert metadata.filter(pl.col("feature_name") == "x")["table_addr"].n_unique() == 1
-    version_0 = metadata.filter((pl.col("feature_name") == "x") & (pl.col("version") == 0))
-    assert pl.read_delta(fs.get_path(version_0["table_addr"].item())).height == 3
-    assert_frame_equal(fs.read(version_0).sort(KEYS), reference_read(fs, version_0))
-    assert_frame_equal(fs.read(["x", "d"]).sort(KEYS), reference_read(fs, latest(fs, ["x", "d"])))
+    versions = fs.feature_metadata_frame().collect().filter(pl.col("feature_name") == "x").sort("version")
+    assert versions["signal_type"].to_list() == ["as_of_feature", "feature"] and versions["table_addr"].n_unique() == 2
+    assert pl.read_delta(fs.get_path(versions["table_addr"][0])).height == 2
+    stored = pl.read_delta(fs.get_path(versions["table_addr"][1])).select(KEYS).sort(KEYS)
+    assert_frame_equal(stored, fs.index_frame(end=ts(3)).collect().select(KEYS).sort(KEYS))
+    native = NativeLake(str(tmp_path), validate=True)
+    assert_frame_equal(native.read_selected(versions[:1]).sort(KEYS), reference_read(fs, versions[:1]))
+    assert_frame_equal(native.read(["x", "d"]).sort(KEYS), reference_read(fs, latest(fs, ["x", "d"])))
 
 
 # --------------------------------------------------------------------- engine

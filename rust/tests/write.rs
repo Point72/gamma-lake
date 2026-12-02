@@ -116,15 +116,22 @@ fn check_invariant(dir: &Path) {
     check_store_invariant(&delta(dir))
 }
 
-/// Every dense table holds exactly the index keys up to its coverage, each once.
+/// Every table that ever held a feature or target version holds exactly the index keys up to
+/// its coverage, each once; tables that only held as-of and sparse versions need not.
 fn check_store_invariant(store: &dyn TableStore) {
     let fm = scan_store(store, "feature_metadata", &["table_addr", "signal_type"]);
-    let joined: BTreeSet<String> = strings(&fm, "table_addr")
+    let (mut keyed, mut positional) = (BTreeSet::new(), BTreeSet::new());
+    for (addr, signal_type) in strings(&fm, "table_addr")
         .into_iter()
         .zip(strings(&fm, "signal_type"))
-        .filter(|(_, t)| !matches!(t.as_deref(), Some("feature" | "target")))
-        .map(|(a, _)| a.unwrap())
-        .collect();
+    {
+        let Some(addr) = addr else { continue };
+        match signal_type.as_deref() {
+            Some("feature" | "target") => positional.insert(addr),
+            _ => keyed.insert(addr),
+        };
+    }
+    let joined: BTreeSet<String> = keyed.difference(&positional).cloned().collect();
     let index = key_list(&scan_store(store, "index", &["ts", "sym"]));
     let unique: BTreeSet<Key> = index.iter().cloned().collect();
     assert_eq!(unique.len(), index.len(), "duplicate index keys");
@@ -1570,4 +1577,207 @@ fn as_of_parameters_are_checked_before_writing() {
     options.signal_type = SignalType::AsOf;
     let err = error(lake.add(vec![batch()], &options));
     assert!(matches!(err, Error::UnsupportedInput(_)), "{err}");
+}
+
+fn add_as(lake: &Lake, batch: RecordBatch, signal_type: SignalType, mode: OverlapMode) {
+    let mut options = AddOptions::default();
+    options.signal_type = signal_type;
+    options.overlap_mode = mode;
+    lake.add(vec![batch], &options).unwrap();
+}
+
+/// As-of and sparse writes of a feature stored as a feature pad its table as a feature write
+/// does: other writers grew the index past its coverage, and all the input keys are new.
+#[test]
+fn keyed_writes_of_a_dense_feature_keep_its_table_aligned() {
+    for signal_type in [SignalType::AsOf, SignalType::Sparse] {
+        let (dir, lake) = create();
+        add(
+            &lake,
+            frame(&keys(1..=2, &["a", "b"]), &[("f", 1.0), ("g", 2.0)]),
+            OverlapMode::Copy,
+        );
+        add(
+            &lake,
+            frame(&keys(3..=4, &["a", "b"]), &[("x", 1.0)]),
+            OverlapMode::Copy,
+        );
+        add_as(
+            &lake,
+            frame(&[(5, "a")], &[("f", 1.0)]),
+            signal_type,
+            OverlapMode::Copy,
+        );
+        let mut all = keys(1..=4, &["a", "b"]);
+        all.push((5, "a"));
+        let f = |t: i64, s: &str| (t <= 2 || (t, s) == (5, "a")).then_some(t as f64);
+        assert_eq!(read(&lake, "f"), expect(&all, f), "{signal_type:?}");
+        let g = |t: i64, _: &str| (t <= 2).then_some(2.0 * t as f64);
+        assert_eq!(read(&lake, "g"), expect(&all, g), "{signal_type:?}");
+        check_invariant(dir.path());
+    }
+}
+
+/// A table that held a feature version is padded after an as-of or sparse version of one of
+/// its features is merged into it, so every version in it, and the features sharing it, stay
+/// aligned when keys are added inside its coverage.
+#[test]
+fn tables_holding_a_dense_version_are_padded_after_keyed_versions() {
+    for signal_type in [SignalType::AsOf, SignalType::Sparse] {
+        let (dir, lake) = create();
+        let rows = [(10, "a"), (20, "a"), (30, "a")];
+        add(
+            &lake,
+            frame(&rows, &[("f", 1.0), ("g", 2.0)]),
+            OverlapMode::Copy,
+        );
+        add_as(
+            &lake,
+            frame(&[(20, "a")], &[("f", 10.0)]),
+            signal_type,
+            OverlapMode::Merge,
+        );
+        add(&lake, frame(&[(15, "a")], &[("x", 1.0)]), OverlapMode::Copy);
+        let all = [(10, "a"), (15, "a"), (20, "a"), (30, "a")];
+        let g = |t: i64, _: &str| (t != 15).then_some(2.0 * t as f64);
+        assert_eq!(read(&lake, "g"), expect(&all, g), "{signal_type:?}");
+        // Version 0 of `f`, a feature version in the same table, reads aligned too.
+        collect(lake.read_versions(&[("f", 0)], &Dnf::default()).unwrap());
+        // Written as a feature again, `f` is read by position from the padded table.
+        add(
+            &lake,
+            frame(&[(30, "a")], &[("f", 1.0)]),
+            OverlapMode::Merge,
+        );
+        let f = |t: i64, _: &str| match t {
+            10 | 30 => Some(t as f64),
+            20 => Some(200.0),
+            _ => None,
+        };
+        assert_eq!(read(&lake, "f"), expect(&all, f), "{signal_type:?}");
+        check_invariant(dir.path());
+    }
+}
+
+/// A feature write of an as-of or sparse feature, in either overlap mode, writes its new
+/// version to a new table that holds every index key up to its coverage, with the values the
+/// old table held at their keys: the old table may miss index keys, before the input range,
+/// inside it and after it.
+#[test]
+fn dense_writes_of_keyed_features_write_aligned_tables() {
+    let backward = Some(r#"{"strategy": "backward"}"#);
+    for (signal_type, params) in [(SignalType::Sparse, None), (SignalType::AsOf, backward)] {
+        for mode in [OverlapMode::Merge, OverlapMode::Copy] {
+            let (dir, lake) = create();
+            add(
+                &lake,
+                frame(&keys(1..=6, &["a", "b"]), &[("x", 1.0)]),
+                OverlapMode::Copy,
+            );
+            add_joined(
+                &lake,
+                frame(&[(2, "a"), (5, "b")], &[("s", 1.0)]),
+                signal_type,
+                params,
+            );
+            // Keys the keyed table does not get, inside its coverage and after it.
+            add(
+                &lake,
+                frame(&[(3, "c"), (7, "a")], &[("y", 1.0)]),
+                OverlapMode::Copy,
+            );
+            add_joined(
+                &lake,
+                frame(&[(8, "a")], &[("s", 1.0)]),
+                signal_type,
+                params,
+            );
+            // The table covers keys up to 8, past the input range.
+            add(&lake, frame(&[(3, "a")], &[("s", 100.0)]), mode);
+            let mut all = keys(1..=6, &["a", "b"]);
+            all.extend([(3, "c"), (7, "a"), (8, "a")]);
+            let s = |t: i64, s: &str| match (t, s) {
+                (2, "a") | (5, "b") | (8, "a") => Some(t as f64),
+                (3, "a") => Some(300.0),
+                _ => None,
+            };
+            assert_eq!(
+                read(&lake, "s"),
+                expect(&all, s),
+                "{signal_type:?} {mode:?}"
+            );
+            let latest = feature_metadata(&lake)
+                .into_iter()
+                .filter(|r| r.0 == "s")
+                .max_by_key(|r| r.1)
+                .unwrap();
+            assert_eq!((latest.1, latest.3.as_str()), (1, "feature"), "{latest:?}");
+            check_invariant(dir.path());
+        }
+    }
+}
+
+/// Rows are ordered by the primary sort key first, wherever it is among the index columns,
+/// so that a table covering a range of its values is a prefix of the index.
+#[test]
+fn a_primary_sort_key_after_other_index_columns_aligns_tables() {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("sym", DataType::Utf8, true),
+        Field::new("ts", DataType::Int64, true),
+    ]));
+    let dir = TempDir::new().unwrap();
+    let lake = create_delta(dir.path().to_str().unwrap(), schema, options()).unwrap();
+    assert_eq!(lake.sort_keys(), ["ts", "sym"]);
+    add(
+        &lake,
+        frame(&keys(1..=1, &["a", "b"]), &[("f", 1.0)]),
+        OverlapMode::Copy,
+    );
+    add(
+        &lake,
+        frame(&keys(2..=2, &["a", "b"]), &[("g", 1.0)]),
+        OverlapMode::Copy,
+    );
+    let all = keys(1..=2, &["a", "b"]);
+    assert_eq!(
+        read(&lake, "f"),
+        expect(&all, |t, _| (t == 1).then_some(1.0))
+    );
+    assert_eq!(
+        read(&lake, "g"),
+        expect(&all, |t, _| (t == 2).then_some(2.0))
+    );
+    check_invariant(dir.path());
+}
+
+/// Features of different signal types in one table are each read their own way, whichever
+/// is requested first.
+#[test]
+fn features_sharing_a_table_are_each_read_their_own_way() {
+    let (dir, lake) = create();
+    let rows = [(1, "a"), (2, "a"), (3, "a")];
+    add(
+        &lake,
+        frame(&rows, &[("f", 1.0), ("g", 2.0)]),
+        OverlapMode::Copy,
+    );
+    let mut options = AddOptions::default();
+    options.signal_type = SignalType::AsOf;
+    options.feature_params = Some(r#"{"allow_exact_matches": false}"#.into());
+    options.overlap_mode = OverlapMode::Merge;
+    lake.add(vec![frame(&[(2, "a")], &[("f", 10.0)])], &options)
+        .unwrap();
+    // Without exact matches, `f` at a key is the value at the key before it.
+    let f = expect(&rows, |t, _| match t {
+        2 => Some(1.0),
+        3 => Some(20.0),
+        _ => None,
+    });
+    let g = expect(&rows, |t, _| Some(2.0 * t as f64));
+    for names in [["f", "g"], ["g", "f"]] {
+        let batch = collect(lake.read(&names, &[], &Dnf::default()).unwrap());
+        assert_eq!(values(&batch, "f"), f, "{names:?}");
+        assert_eq!(values(&batch, "g"), g, "{names:?}");
+    }
+    check_invariant(dir.path());
 }

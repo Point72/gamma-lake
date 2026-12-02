@@ -131,8 +131,7 @@ struct TableInput {
 
 /// A feature to read, given as the feature metadata row that describes it.
 ///
-/// Features at one `table_addr` are read together, with the signal type and parameters of
-/// the first of them.
+/// It is read the way its `signal_type` and `feature_params` say.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SelectedFeature {
     pub name: String,
@@ -367,7 +366,7 @@ impl Lake {
             return Err(Error::NotInitialized(store.location().to_string()));
         };
         let index_schema = index.schema();
-        let sort_keys: Vec<String> = index_schema
+        let mut sort_keys: Vec<String> = index_schema
             .fields()
             .iter()
             .map(|f| f.name().clone())
@@ -378,6 +377,9 @@ impl Lake {
                 options.primary_sort_key
             )));
         }
+        // A table holds the index keys up to its coverage, a primary key value, so tables
+        // align with the index by position only if rows are ordered by the primary key first.
+        sort_keys.sort_by_key(|k| *k != options.primary_sort_key);
         Ok(Self {
             store,
             options,
@@ -391,7 +393,8 @@ impl Lake {
         self.store.location()
     }
 
-    /// Names of the index columns, in index order.
+    /// Names of the index columns: the primary sort key, then the others in index order.
+    /// Rows are sorted by them in this order.
     pub fn sort_keys(&self) -> &[String] {
         &self.sort_keys
     }
@@ -474,8 +477,8 @@ impl Lake {
     /// `as_of_feature` tables are matched with Polars' `join_asof` on the primary sort key,
     /// within equal values of the other sort keys, using the `strategy`, `tolerance` and
     /// `allow_exact_matches` stored in `feature_params`. `sparse_feature` tables are
-    /// left-joined to the index on all sort keys. Features stored in one table are read the
-    /// way the first of them in the request is.
+    /// left-joined to the index on all sort keys. Each feature is read the way its own signal
+    /// type says, also when a table holds features of different signal types.
     ///
     /// By default the requested columns are decoded into memory before the first batch is
     /// returned, and a table whose rows are not stored in key order is copied once to sort
@@ -725,17 +728,28 @@ impl Lake {
             self.table(&self.options.index_path)
         )?;
 
-        // Features at one address are read together, the way the first of them is read.
+        // Each feature is read the way its own signal type says: features at one address are
+        // read together when they are read the same way, and in separate groups otherwise.
+        // A group is keyed by its address and, unless it is read by position, by the signal
+        // type and parameters it is joined with.
+        type GroupKey<'a> = (&'a str, Option<(&'a str, Option<&'a str>)>);
         let pk_type = self
             .index_schema
             .field_with_name(self.primary_sort_key())?
             .data_type()
             .clone();
         let mut groups: Vec<(&str, Option<Join>, Vec<&str>)> = vec![];
-        let mut group_indices: HashMap<&str, usize> = HashMap::new();
+        let mut group_indices: HashMap<GroupKey, usize> = HashMap::new();
         for feature in &selected {
             let addr = feature.table_addr.as_str();
-            if let Some(&index) = group_indices.get(addr) {
+            let how = match SignalType::parse(&feature.signal_type) {
+                Some(t) if t.dense() => None,
+                _ => Some((
+                    feature.signal_type.as_str(),
+                    feature.feature_params.as_deref(),
+                )),
+            };
+            if let Some(&index) = group_indices.get(&(addr, how)) {
                 groups[index].2.push(&feature.name);
                 continue;
             }
@@ -746,7 +760,7 @@ impl Lake {
             if join.is_some() {
                 self.check_join_keys()?;
             }
-            group_indices.insert(addr, groups.len());
+            group_indices.insert((addr, how), groups.len());
             groups.push((addr, join, vec![&feature.name]));
         }
 
@@ -758,20 +772,31 @@ impl Lake {
         let index = scan_frame(&ctx, Arc::from(index_table), dnf)?;
         let index = normalize(index.alias(INDEX)?.select(keys)?)?;
 
-        let opens: Vec<_> = groups.iter().map(|(addr, _, _)| self.table(addr)).collect();
+        // Groups of one table read the same version of it.
+        let mut seen = HashSet::new();
+        let addrs: Vec<&str> = groups
+            .iter()
+            .map(|(addr, _, _)| *addr)
+            .filter(|addr| seen.insert(*addr))
+            .collect();
+        let opens: Vec<_> = addrs.iter().map(|addr| self.table(addr)).collect();
         let opened: Vec<Box<dyn StoredTable>> = futures::stream::iter(opens)
             .buffered(16)
             .try_collect()
             .await?;
+        let opened: HashMap<&str, Arc<dyn StoredTable>> = addrs
+            .into_iter()
+            .zip(opened.into_iter().map(Arc::from))
+            .collect();
         let mut tables = vec![];
         let key_names = self
             .sort_keys
             .iter()
             .map(String::as_str)
             .collect::<Vec<_>>();
-        for ((addr, join, names), table) in groups.into_iter().zip(opened) {
+        for (addr, join, names) in groups {
             let relation = "t";
-            let table = Arc::<dyn StoredTable>::from(table);
+            let table = opened[addr].clone();
             if let Some(missing) = names
                 .iter()
                 .chain(key_names.iter())

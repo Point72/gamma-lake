@@ -1,9 +1,10 @@
 """Read and write a gamma-lake through the native (Rust) core.
 
 ``NativeLake`` reads and writes the same Delta tables as :class:`~gammalake.GammaFeatureLake`,
-which is built on it, and returns Polars frames. Feature tables are aligned to the index by
-row position, and writes pad every table so that this alignment holds. As-of and sparse
-features are stored unpadded and joined to the index when read.
+which is built on it, and returns Polars frames. Feature and target tables are aligned to the
+index by row position, and writes pad every table holding a feature or target version so that
+this alignment holds. Tables holding only as-of and sparse features may be unpadded; those
+features are joined to the index when read.
 
 I/O failures that come with an operating system error raise the matching ``OSError``
 subclass, such as ``PermissionError``; other storage and engine errors raise
@@ -396,18 +397,6 @@ def _has_runtime(rows: list[Row]) -> bool:
     return any(row[2] == "runtime_computed" for row in rows)
 
 
-def _by_address(rows: list[Row]) -> dict[str, Row]:
-    """``rows`` by name, each read the way the first row at its table is read.
-
-    A table's signal type and params come from the first of its selected rows, so a lazy
-    frame that reads a subset of the rows must keep them.
-    """
-    first: dict[str, Row] = {}
-    for row in rows:
-        first.setdefault(row[1], row)
-    return {name: (name, addr, first[addr][2], first[addr][3]) for name, addr, _, _ in rows}
-
-
 def _from_stream(stream) -> pl.DataFrame:
     try:
         table = pa.RecordBatchReader.from_stream(stream).read_all()
@@ -429,7 +418,10 @@ class NativeLake:
 
     ``lock`` is called with the absolute path or URL of each table a write commits to, and
     the context manager it returns is held around that commit; it serialises commits but does
-    not make a write atomic. Each write is logged at ``transaction_log_path``; one that fails
+    not make a write atomic. Writes are assumed not to overlap writes from other processes,
+    and reads not to overlap writes from any thread or process: hold a lake-wide lock around
+    each call where they could, as a read that overlaps a write can see it half done, with
+    tables misaligned. Each write is logged at ``transaction_log_path``; one that fails
     after committing part of itself is rolled back or raises :class:`PartialWriteError`, and one
     that conflicts with another writer is rolled back and run again.
     See "Concurrent writers" and "Transactions and rollback" in the README.
@@ -606,7 +598,7 @@ class NativeLake:
         if _has_runtime(rows):
             return self._runtime(rows, start, end)
         schema = _schema(self._lake.read_selected_schema(rows))
-        by_name = _by_address(rows)
+        by_name = {row[0]: row for row in rows}
 
         def open_stream(columns: list[str] | None, dnf: list[list[Term]]):
             # The row count depends on every table, so a projection without features still
@@ -779,7 +771,8 @@ class NativeLake:
         """As :meth:`add_features`, for features read with ``join_asof`` on the primary sort key.
 
         ``params`` holds the ``join_asof`` arguments, such as ``{"strategy": "forward",
-        "tolerance": "1h"}``. The table is not padded to the index.
+        "tolerance": "1h"}``. The table is not padded to the index unless it also holds a
+        feature or target version.
         """
         self._add(df, "as_of_feature", owner, overlap_mode, params, comments, tags, allow_new_index_values)
 

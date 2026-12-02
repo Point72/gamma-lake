@@ -70,6 +70,26 @@ description. 0.3 reads them with those types, as 0.2 does, and writes them the s
 time zone, so zoned datetimes it stored this way read back naive, in UTC, in both versions, and writing zoned values to
 them raises `UnsupportedError`.
 
+## Alignment
+
+0.3 keeps every table that holds a feature or target version aligned with the index, also where 0.2 could not:
+
+- Such a table is padded when the index grows inside its range, also after an as-of or sparse version of one of its
+  features is written to it. 0.2 stopped padding the table then, misaligning the features left in it.
+- A feature or target write of an as-of or sparse feature writes the new version to a new table that lines up with the
+  index. 0.2 merged it into, or copied, the old table, which could lack index keys.
+- Rows are sorted by the primary sort key first, then the other index columns in index order, and `sort_keys` lists them
+  in that order. 0.2 sorted them in index order, which misaligned tables when the primary sort key was not the first
+  index column; such lakes now read in the new order.
+- Features of different signal types in one table are each read the way their own signal type says. 0.2 read every
+  feature of a table the way the first one requested was read.
+
+Tables 0.2 already misaligned stay so. `NativeLake(base_path, validate=True)` compares every table read by position with
+the index and raises on a mismatch.
+
+These guarantees assume that writes from several processes do not overlap and that reads do not overlap writes, as in
+0.2: hold a lake-wide lock around each call where they could. See "Concurrent writers" in the README.
+
 ## Errors
 
 A write that loses a race with another writer is rolled back, leaving the tables it created unreferenced, and is run

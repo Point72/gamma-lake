@@ -120,5 +120,5 @@ Beyond raw I/O performance, Gamma Lake addresses requirements that pure Parquet 
 
 A write that conflicts with another is rolled back and run again. Writers conflict whenever their commits overlap, even
 when they add different features, and a write that runs again writes its data again. Writes from several processes
-that add index rows also need a lake-wide lock, or the rows added first with `add_index_rows`; otherwise the tables can
-end up misaligned. See "Concurrent writers" in the README.
+need a lake-wide lock around each write, unless none of them adds index rows, and reads that overlap a write can see it
+half done; otherwise the tables can end up, or read, misaligned. See "Concurrent writers" in the README.

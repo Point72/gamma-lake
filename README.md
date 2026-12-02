@@ -98,12 +98,15 @@ common choice. A lake stores one master index Delta table and one Delta table pe
 Dense feature groups persist rows in canonical index order over their covered range. Missing rows inside that range
 are stored explicitly for alignment, while a group may remain shorter when the index grows only beyond its latest
 update. Reads never need keyed joins: the reader pads any missing trailing values during horizontal concatenation. Delta
-files are not assumed to be physically ordered; each source is sorted by the configured sort keys before assembly.
+files are not assumed to be physically ordered; each source is sorted by the primary sort key, then the other index
+columns, before assembly.
 
 New sparse tables are not padded, and new as-of tables are. Later writes to either kind can add null rows for index keys
 the input does not hold, unless every input row is a new index key. Neither kind is read by position: their read paths
 first align them to the bounded master index with as-of and left joins, respectively, before they enter the same
-positional assembly path.
+positional assembly path. A table that holds a feature or target version is padded as a dense feature group, also after
+an as-of or sparse version is written to it, and a feature or target write of an as-of or sparse feature writes a new
+table that lines up with the index. Each feature is read the way its own signal type says.
 
 ### Reading features
 
@@ -229,6 +232,19 @@ must have the same major version as the DataFusion gamma-lake is built with (55)
 
 ### Concurrent writers
 
+Gamma Lake assumes that writes to a lake do not overlap, and that reads do not overlap writes. It runs writes from one
+process one at a time and leaves the rest to the caller:
+
+- Writes from several processes must hold one lake-wide lock around each `add_*`, `add_index_rows`,
+  `consolidate_feature_groups`, `annotate` and `restore_to_timestamp` call: a file lock on a shared file system, for
+  example, or a lock service for an object store. Without one, writes are assumed to run one at a time; two that
+  overlap can misalign the lake's tables when either adds index rows, even if they write different keys and features.
+  Writes that add no index rows, as `allow_new_index_values=False` ensures, may overlap one another.
+- Reads take no lock. A read that overlaps a write, from this process or another, can see part of the write, with
+  tables misaligned with the index. Hold the lake-wide lock around reads too, or read only while no write runs.
+
+Reading through a `gammalake.native.NativeLake` opened with `validate=True` detects misaligned tables.
+
 A write commits to several Delta tables: the feature tables first, then the index, then the metadata tables, so
 metadata becomes visible only after the feature and index writes succeed. Each commit is atomic, and writes to one
 lake from a single process run one at a time.
@@ -243,17 +259,16 @@ write would, for example as a new version. A write that conflicts on every attem
 is unchanged, so the write can be run again. If a rollback cannot complete, the write raises `PartialWriteError`
 instead, and the lake holds part of the write.
 
-For writers in several processes, pass `lock`: a callable that takes the absolute path or URL of a table and returns
-a context manager. Gamma Lake enters it around each commit to that table, so commits to one table from different
-processes run one at a time, which object stores without atomic commits need. Reads take no lock.
+For writers in several processes on an object store without atomic commits, also pass `lock`: a callable that takes the
+absolute path or URL of a table and returns a context manager. Gamma Lake enters it around each commit to that table, so
+commits to one table from different processes run one at a time. Reads take no lock.
 
-The lock serialises commits; it does not make a write atomic. A write plans where its rows go in the index before it
-commits, and a write that adds no index rows, like `consolidate_feature_groups`, reads the index without committing
-to it. If another process extends the index in between, the tables can end up misaligned, even when the two writes
-touch different keys and features. So no other process may write while one adds index rows: hold one lake-wide lock
-around each `add_*` and `consolidate_feature_groups` call, or add the index rows up front with `add_index_rows` and
-pass `allow_new_index_values=False` to the writes that run at the same time. Reading through a
-`gammalake.native.NativeLake` opened with `validate=True` detects misaligned tables.
+The `lock` option serialises commits to one table; it is not the lake-wide lock above, and it does not make a write
+atomic. A write plans where its rows go in the index before it commits, and a write that adds no index rows, like
+`consolidate_feature_groups`, reads the index without committing to it. If another process extends the index in
+between, the tables can end up misaligned, even when the two writes touch different keys and features. That is why
+writes that may overlap need the lake-wide lock, or index rows added up front with `add_index_rows` and
+`allow_new_index_values=False` on the writes that run at the same time.
 
 ```python
 import hashlib
