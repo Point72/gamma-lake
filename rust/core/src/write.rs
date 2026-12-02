@@ -9,9 +9,9 @@
 //! Every table that ever held a feature or target version holds exactly the index keys up to
 //! its coverage (the `last_updated` of its newest table metadata row), each once. Reads align
 //! such tables to the index by row position, for the latest version of a feature and for any
-//! earlier one, so every write keeps this true for every such table. Tables that only ever
-//! held as-of or sparse versions are read by key, and a feature or target version is never
-//! recorded in one: a write that would do so writes a new table instead.
+//! earlier one, so every write keeps this true for every such table. A feature keeps its kind
+//! of signal type, so as-of and sparse features stay in tables of their own, which are read by
+//! key and need not hold every index key.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::BuildHasher;
@@ -31,7 +31,7 @@ use futures::{StreamExt, TryStreamExt};
 
 use crate::admin::Annotation;
 use crate::error::{integrity, unsupported, Error, Result};
-use crate::joined::{AsOfParams, SparseTable};
+use crate::joined::AsOfParams;
 use crate::lake::{feature_rows, latest, string_column, FeatureRow, Lake, LakeOptions};
 use crate::lock::write_lock;
 use crate::predicate::{lossless_cast, Dnf, Op, Term};
@@ -76,6 +76,12 @@ impl SignalType {
     /// Whether tables of this type are read by position and so are padded to the index.
     pub(crate) fn dense(&self) -> bool {
         matches!(self, SignalType::Feature | SignalType::Target)
+    }
+
+    /// Whether a feature stored as this type can be written as `other`: features and targets
+    /// as each other, as-of and sparse features only as themselves.
+    pub(crate) fn writable_as(&self, other: SignalType) -> bool {
+        *self == other || (self.dense() && other.dense())
     }
 }
 
@@ -714,128 +720,6 @@ impl Planner<'_> {
             .collect();
         assemble(schema, columns, batch.num_rows(), addr)
     }
-
-    /// The schema of a new version of `features` from table `addr`, of `schema`: each feature
-    /// at the supertype of its stored and incoming types, as concatenating the two in Polars
-    /// would. A stored type that new features are not stored as, such as one 0.2 stored as a
-    /// long, is kept for incoming values of that type.
-    fn copy_schema(
-        &self,
-        schema: &SchemaRef,
-        features: &[String],
-        addr: &str,
-    ) -> Result<SchemaRef> {
-        let mut copy_types = HashMap::new();
-        for name in features {
-            let stored = schema
-                .field_with_name(name)
-                .map_err(|e| integrity(addr, e.to_string()))?
-                .data_type();
-            let incoming = self
-                .input
-                .batch
-                .schema_ref()
-                .field_with_name(name)?
-                .data_type()
-                .clone();
-            let wide = promote(stored, &incoming)
-                .or_else(|| storage_type(&incoming).and_then(|incoming| promote(stored, &incoming)))
-                .ok_or_else(|| {
-                    unsupported(format!(
-                        "copy mode cannot combine feature '{name}' of type {stored} \
-                         with new values of type {incoming}"
-                    ))
-                })?;
-            copy_types.insert(name.as_str(), wide);
-        }
-        let fields: Vec<Field> = self
-            .lake
-            .sort_keys
-            .iter()
-            .chain(features)
-            .map(|n| {
-                schema.field_with_name(n).map(|f| {
-                    let data_type = copy_types.get(n.as_str()).unwrap_or(f.data_type());
-                    Field::new(n, data_type.clone(), true)
-                })
-            })
-            .collect::<std::result::Result<_, _>>()
-            .map_err(|e| integrity(addr, e.to_string()))?;
-        Ok(Arc::new(Schema::new(fields)))
-    }
-
-    /// A new version of `features` from `table`, table `addr` covered up to `covered`, that
-    /// holds every index key up to the coverage after this write, in `schema`: the input
-    /// rows `input` and the index rows `window`, as [`Planner::frame`] writes them, and each
-    /// index key outside the input range with the values `table` holds at it, or nulls.
-    /// The index keys above the input range are read from `index_table`, the index version
-    /// this write read.
-    #[allow(clippy::too_many_arguments)]
-    async fn realigned(
-        &self,
-        table: &dyn StoredTable,
-        addr: &str,
-        schema: &SchemaRef,
-        features: &[String],
-        input: &[u32],
-        window: &[u32],
-        covered: &Bound,
-        index_table: &dyn StoredTable,
-    ) -> Result<RecordBatch> {
-        let lake = self.lake;
-        let all: Vec<u32> = (0..row_count(self.index.batch.num_rows())?).collect();
-        let below = Self::select(&all, &self.index.pk, |pk| {
-            pk < self.input.min.row.as_slice()
-        });
-        let below = take_record_batch(&self.index.batch, &UInt32Array::from(below))?;
-        let above = if covered.row > self.input.max.row {
-            let term = |op, bound: &Bound| Term {
-                column: lake.options.primary_sort_key.clone(),
-                op,
-                values: bound.value.clone(),
-            };
-            let dnf = Dnf(vec![vec![
-                term(Op::Gt, &self.input.max),
-                term(Op::LtEq, covered),
-            ]]);
-            let scan = checked_scan(index_table, None, &dnf, lake.options.batch_size).await?;
-            concat_batches(&scan.schema, &scan.stream.try_collect::<Vec<_>>().await?)?
-        } else {
-            RecordBatch::new_empty(below.schema())
-        };
-        let nkeys = lake.sort_keys.len();
-        let keys = schema.fields()[..nkeys]
-            .iter()
-            .map(|field| {
-                let column = |b: &RecordBatch| {
-                    b.column_by_name(field.name())
-                        .cloned()
-                        .ok_or_else(|| integrity(&lake.options.index_path, "missing a sort key"))
-                };
-                let values = concat(&[column(&below)?.as_ref(), column(&above)?.as_ref()])?;
-                cast_into(&values, field, addr)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let old = self.outside(table, addr, schema).await?;
-        let found = SparseTable::new(&old.columns()[..nkeys], addr)?.lookup(&keys)?;
-        if found.len() - found.null_count() != old.num_rows() {
-            return Err(integrity(
-                addr,
-                "the table holds keys that are not in the index",
-            ));
-        }
-        let mut columns: HashMap<&str, ArrayRef> = HashMap::new();
-        for (field, values) in schema.fields().iter().zip(keys) {
-            columns.insert(field.name().as_str(), values);
-        }
-        for field in &schema.fields()[nkeys..] {
-            let values = old.column_by_name(field.name()).expect("a copied column");
-            columns.insert(field.name().as_str(), take(values, &found, None)?);
-        }
-        let outside = assemble(schema, columns, found.len(), addr)?;
-        let fresh = self.frame(schema, features, input, window, addr)?;
-        sort_by_keys(concat_batches(schema, [&outside, &fresh])?, &lake.sort_keys)
-    }
 }
 
 /// Attempts at a write while it conflicts with other writers; see [`Lake::add`].
@@ -953,6 +837,9 @@ impl Lake {
     /// replaces the features over the input's primary key range: [`OverlapMode::Copy`]
     /// writes them with the table's rows outside that range to a new table, and
     /// [`OverlapMode::Merge`] upserts them into the table; both record a new version.
+    /// A feature stored as an as-of or sparse feature can only be written as itself, and a
+    /// feature or target only as a feature or target; any other write fails with
+    /// [`Error::InvalidArgument`] before anything is written.
     ///
     /// Writes to one lake run one at a time within this process, and writes from other
     /// processes are assumed not to overlap them: writers in several processes hold a
@@ -1268,21 +1155,35 @@ impl Planner<'_> {
 
         // Input features grouped by the table holding their latest version.
         let mut groups: BTreeMap<Option<String>, Vec<String>> = BTreeMap::new();
+        let mut changed = vec![];
         for name in &self.input.features {
             let addr = match best.get(name).map(|&i| &rows[i]) {
                 None => None,
                 Some(row) => {
                     let signal_type = row.signal_type.as_deref().unwrap_or_default();
-                    if SignalType::parse(signal_type).is_none() {
+                    let Some(stored) = SignalType::parse(signal_type) else {
                         return Err(Error::Unsupported {
                             feature: name.clone(),
                             signal_type: signal_type.to_string(),
                         });
+                    };
+                    if !stored.writable_as(options.signal_type) {
+                        changed.push(format!("{name:?} ({signal_type})"));
                     }
                     row.table_addr.clone()
                 }
             };
             groups.entry(addr).or_default().push(name.clone());
+        }
+        // A feature keeps its kind of signal type, so that as-of and sparse features stay in
+        // tables of their own and every table read by position stays aligned with the index.
+        if !changed.is_empty() {
+            return Err(Error::InvalidArgument(format!(
+                "cannot write features stored with another signal type as {}: {}; only \
+                 features and targets can be written as each other",
+                options.signal_type.as_str(),
+                changed.join(", ")
+            )));
         }
 
         let signal_type = options.signal_type;
@@ -1312,8 +1213,9 @@ impl Planner<'_> {
         }
 
         // A table that ever held a feature or target version is read by position, as any of
-        // its versions may be, so it is padded. Only tables that held nothing but as-of and
-        // sparse versions are read by key alone and left unpadded.
+        // its versions may be, so it is padded, also if 0.2 wrote an as-of or sparse version
+        // to it. Only tables that held nothing but as-of and sparse versions are read by key
+        // alone and left unpadded.
         let types = string_column(&fm, "signal_type")?;
         let fm_addrs = string_column(&fm, "table_addr")?;
         let (mut keyed, mut positional) = (HashSet::new(), HashSet::new());
@@ -1375,9 +1277,9 @@ impl Planner<'_> {
                 max.clone()
             };
             if all_new || min.row.as_slice() > l {
-                // Padding keeps tables read by position aligned, whatever this write's signal
-                // type. All-new rows of an as-of or sparse feature are appended alone only to a
-                // table read by key alone, where padding would hide the carried-forward value.
+                // Padding keeps tables read by position aligned. All-new rows of an as-of or
+                // sparse feature are appended alone only to a table read by key alone, where
+                // padding would hide the carried-forward value.
                 let tail = if all_new && !signal_type.dense() && unpadded.contains(addr.as_str()) {
                     vec![]
                 } else {
@@ -1401,34 +1303,6 @@ impl Planner<'_> {
                 .max()
                 .unwrap_or(-1)
                 + 1;
-            if signal_type.dense() && unpadded.contains(addr.as_str()) {
-                // The table is read by key alone and may miss index keys, so neither merging
-                // into it nor copying it would align these features with the index. Their new
-                // version is a new table built from the index instead.
-                let copy_schema = self.copy_schema(&schema, features, addr)?;
-                let batch = self
-                    .realigned(
-                        table.as_ref(),
-                        addr,
-                        &copy_schema,
-                        features,
-                        &input_rows,
-                        &window,
-                        covered,
-                        index_table.as_ref(),
-                    )
-                    .await?;
-                let copy = new_table_addr(&lake.options.table_name_prefix);
-                actions.push(Action::Create {
-                    addr: copy.clone(),
-                    batch,
-                });
-                tm_rows.push((copy.clone(), coverage_after));
-                for f in features {
-                    fm_rows.push((Some(&rows[best[f]]), f.clone(), version, copy.clone()));
-                }
-                continue;
-            }
             let target = match options.overlap_mode {
                 OverlapMode::Merge => {
                     let fields: Vec<Field> = keys
@@ -1449,13 +1323,54 @@ impl Planner<'_> {
                     addr.clone()
                 }
                 OverlapMode::Copy => {
-                    let copy_schema = self.copy_schema(&schema, features, addr)?;
+                    // The copy holds each feature at the supertype of its stored and incoming
+                    // types, as concatenating the two in Polars would. A stored type that new
+                    // features are not stored as, such as one 0.2 stored as a long, is kept for
+                    // incoming values of that type.
+                    let mut copy_types = HashMap::new();
+                    for name in features {
+                        let stored = schema
+                            .field_with_name(name)
+                            .map_err(|e| integrity(addr, e.to_string()))?
+                            .data_type();
+                        let incoming = self
+                            .input
+                            .batch
+                            .schema_ref()
+                            .field_with_name(name)?
+                            .data_type()
+                            .clone();
+                        let wide = promote(stored, &incoming)
+                            .or_else(|| {
+                                storage_type(&incoming)
+                                    .and_then(|incoming| promote(stored, &incoming))
+                            })
+                            .ok_or_else(|| {
+                                unsupported(format!(
+                                    "copy mode cannot combine feature '{name}' of type {stored} \
+                                     with new values of type {incoming}"
+                                ))
+                            })?;
+                        copy_types.insert(name.as_str(), wide);
+                    }
                     let early = if unpadded.contains(addr.as_str()) {
                         vec![]
                     } else {
                         Self::select(&self.index.new, &self.input.pk, |pk| pk <= l)
                     };
                     let frozen = self.frame(&schema, &[], &early, &[], addr)?;
+                    let fields: Vec<Field> = keys
+                        .iter()
+                        .chain(features)
+                        .map(|n| {
+                            schema.field_with_name(n).map(|f| {
+                                let data_type = copy_types.get(n.as_str()).unwrap_or(f.data_type());
+                                Field::new(n, data_type.clone(), true)
+                            })
+                        })
+                        .collect::<std::result::Result<_, _>>()
+                        .map_err(|e| integrity(addr, e.to_string()))?;
+                    let copy_schema = Arc::new(Schema::new(fields));
                     let old = self.outside(table.as_ref(), addr, &copy_schema).await?;
                     let window = if signal_type.dense() {
                         &window[..]
@@ -1483,18 +1398,6 @@ impl Planner<'_> {
             for f in features {
                 fm_rows.push((Some(&rows[best[f]]), f.clone(), version, target.clone()));
             }
-        }
-        // Guards the invariant above: no version read by position is ever recorded in an
-        // existing table that is read by key alone, as it may miss index keys.
-        if let Some((.., addr)) = fm_rows
-            .iter()
-            .find(|(.., addr)| signal_type.dense() && unpadded.contains(addr.as_str()))
-        {
-            return Err(integrity(
-                addr,
-                "a feature version would be read by position from a table not aligned with the \
-                 index",
-            ));
         }
 
         // Pad other tables read by position with the new keys they cover.

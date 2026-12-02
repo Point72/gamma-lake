@@ -1586,44 +1586,102 @@ fn add_as(lake: &Lake, batch: RecordBatch, signal_type: SignalType, mode: Overla
     lake.add(vec![batch], &options).unwrap();
 }
 
-/// As-of and sparse writes of a feature stored as a feature pad its table as a feature write
-/// does: other writers grew the index past its coverage, and all the input keys are new.
-#[test]
-fn keyed_writes_of_a_dense_feature_keep_its_table_aligned() {
-    for signal_type in [SignalType::AsOf, SignalType::Sparse] {
-        let (dir, lake) = create();
-        add(
-            &lake,
-            frame(&keys(1..=2, &["a", "b"]), &[("f", 1.0), ("g", 2.0)]),
-            OverlapMode::Copy,
-        );
-        add(
-            &lake,
-            frame(&keys(3..=4, &["a", "b"]), &[("x", 1.0)]),
-            OverlapMode::Copy,
-        );
-        add_as(
-            &lake,
-            frame(&[(5, "a")], &[("f", 1.0)]),
-            signal_type,
-            OverlapMode::Copy,
-        );
-        let mut all = keys(1..=4, &["a", "b"]);
-        all.push((5, "a"));
-        let f = |t: i64, s: &str| (t <= 2 || (t, s) == (5, "a")).then_some(t as f64);
-        assert_eq!(read(&lake, "f"), expect(&all, f), "{signal_type:?}");
-        let g = |t: i64, _: &str| (t <= 2).then_some(2.0 * t as f64);
-        assert_eq!(read(&lake, "g"), expect(&all, g), "{signal_type:?}");
-        check_invariant(dir.path());
-    }
+/// Records version `version` of `name` in table `addr` as `signal_type`, as 0.2 did when a
+/// merge-mode write changed the signal type of a feature in the feature's own table.
+fn record_version(
+    dir: &Path,
+    name: &str,
+    version: i64,
+    addr: &str,
+    signal_type: &str,
+    params: &str,
+) {
+    let store = delta(dir);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let table = store.open("feature_metadata").await.unwrap().unwrap();
+        let schema = table.schema();
+        let columns = schema
+            .fields()
+            .iter()
+            .map(|field| {
+                let value: ArrayRef = match field.name().as_str() {
+                    "version" => Arc::new(Int64Array::from(vec![version])),
+                    column => Arc::new(StringArray::from(vec![match column {
+                        "feature_name" => Some(name),
+                        "table_addr" => Some(addr),
+                        "owner" => Some("0.2"),
+                        "signal_type" => Some(signal_type),
+                        "feature_params" => Some(params),
+                        _ => None,
+                    }])),
+                };
+                cast(&value, field.data_type()).unwrap()
+            })
+            .collect();
+        let batch = RecordBatch::try_new(schema, columns).unwrap();
+        table.append(batch).await.unwrap();
+    });
 }
 
-/// A table that held a feature version is padded after an as-of or sparse version of one of
-/// its features is merged into it, so every version in it, and the features sharing it, stay
-/// aligned when keys are added inside its coverage.
+/// A feature keeps its kind of signal type: writing it as another kind fails and writes
+/// nothing, whichever way the write would go, while features and targets can be written as
+/// each other.
 #[test]
-fn tables_holding_a_dense_version_are_padded_after_keyed_versions() {
-    for signal_type in [SignalType::AsOf, SignalType::Sparse] {
+fn writes_that_change_the_kind_of_a_feature_fail_and_write_nothing() {
+    let backward = Some(r#"{"strategy": "backward"}"#);
+    let kinds = [
+        (SignalType::Feature, None),
+        (SignalType::AsOf, backward),
+        (SignalType::Sparse, None),
+    ];
+    for (stored, stored_params) in kinds {
+        for (written, params) in kinds.into_iter().filter(|(w, _)| *w != stored) {
+            let (dir, lake) = create();
+            let rows = [(1, "a"), (2, "a")];
+            add_joined(&lake, frame(&rows, &[("f", 1.0)]), stored, stored_params);
+            let metadata = feature_metadata(&lake);
+            // New keys after the feature's coverage, then keys it covers, in both modes.
+            for (rows, mode) in [
+                ([(3, "a")], OverlapMode::Copy),
+                ([(2, "a")], OverlapMode::Copy),
+                ([(2, "a")], OverlapMode::Merge),
+            ] {
+                let mut options = AddOptions::default();
+                options.signal_type = written;
+                options.feature_params = params.map(str::to_string);
+                options.overlap_mode = mode;
+                let err = error(lake.add(vec![frame(&rows, &[("f", 2.0)])], &options));
+                assert!(
+                    matches!(err, Error::InvalidArgument(_)),
+                    "{stored:?} written as {written:?}: {err}"
+                );
+            }
+            assert_eq!(feature_metadata(&lake), metadata);
+            assert_eq!(
+                key_list(&scan(dir.path(), "index", &["ts", "sym"])).len(),
+                2
+            );
+        }
+    }
+    let (dir, lake) = create();
+    add(&lake, frame(&[(1, "a")], &[("f", 1.0)]), OverlapMode::Copy);
+    add_as(
+        &lake,
+        frame(&[(1, "a")], &[("f", 2.0)]),
+        SignalType::Target,
+        OverlapMode::Merge,
+    );
+    assert_eq!(feature_metadata(&lake).last().unwrap().3, "target");
+    check_invariant(dir.path());
+}
+
+/// A table that 0.2 left holding a feature version and an as-of or sparse version is still
+/// padded when the index grows inside its range, so the features sharing it and every
+/// version in it stay aligned.
+#[test]
+fn tables_holding_a_dense_and_a_keyed_version_are_padded() {
+    for signal_type in ["as_of_feature", "sparse_feature"] {
         let (dir, lake) = create();
         let rows = [(10, "a"), (20, "a"), (30, "a")];
         add(
@@ -1631,89 +1689,17 @@ fn tables_holding_a_dense_version_are_padded_after_keyed_versions() {
             frame(&rows, &[("f", 1.0), ("g", 2.0)]),
             OverlapMode::Copy,
         );
-        add_as(
-            &lake,
-            frame(&[(20, "a")], &[("f", 10.0)]),
-            signal_type,
-            OverlapMode::Merge,
-        );
+        record_version(dir.path(), "f", 1, &addr_of(&lake, "f"), signal_type, "{}");
         add(&lake, frame(&[(15, "a")], &[("x", 1.0)]), OverlapMode::Copy);
         let all = [(10, "a"), (15, "a"), (20, "a"), (30, "a")];
         let g = |t: i64, _: &str| (t != 15).then_some(2.0 * t as f64);
-        assert_eq!(read(&lake, "g"), expect(&all, g), "{signal_type:?}");
-        // Version 0 of `f`, a feature version in the same table, reads aligned too.
-        collect(lake.read_versions(&[("f", 0)], &Dnf::default()).unwrap());
-        // Written as a feature again, `f` is read by position from the padded table.
-        add(
-            &lake,
-            frame(&[(30, "a")], &[("f", 1.0)]),
-            OverlapMode::Merge,
+        assert_eq!(read(&lake, "g"), expect(&all, g), "{signal_type}");
+        let f = values(
+            &collect(lake.read_versions(&[("f", 0)], &Dnf::default()).unwrap()),
+            "f",
         );
-        let f = |t: i64, _: &str| match t {
-            10 | 30 => Some(t as f64),
-            20 => Some(200.0),
-            _ => None,
-        };
-        assert_eq!(read(&lake, "f"), expect(&all, f), "{signal_type:?}");
+        assert_eq!(f, expect(&all, |t, _| (t != 15).then_some(t as f64)));
         check_invariant(dir.path());
-    }
-}
-
-/// A feature write of an as-of or sparse feature, in either overlap mode, writes its new
-/// version to a new table that holds every index key up to its coverage, with the values the
-/// old table held at their keys: the old table may miss index keys, before the input range,
-/// inside it and after it.
-#[test]
-fn dense_writes_of_keyed_features_write_aligned_tables() {
-    let backward = Some(r#"{"strategy": "backward"}"#);
-    for (signal_type, params) in [(SignalType::Sparse, None), (SignalType::AsOf, backward)] {
-        for mode in [OverlapMode::Merge, OverlapMode::Copy] {
-            let (dir, lake) = create();
-            add(
-                &lake,
-                frame(&keys(1..=6, &["a", "b"]), &[("x", 1.0)]),
-                OverlapMode::Copy,
-            );
-            add_joined(
-                &lake,
-                frame(&[(2, "a"), (5, "b")], &[("s", 1.0)]),
-                signal_type,
-                params,
-            );
-            // Keys the keyed table does not get, inside its coverage and after it.
-            add(
-                &lake,
-                frame(&[(3, "c"), (7, "a")], &[("y", 1.0)]),
-                OverlapMode::Copy,
-            );
-            add_joined(
-                &lake,
-                frame(&[(8, "a")], &[("s", 1.0)]),
-                signal_type,
-                params,
-            );
-            // The table covers keys up to 8, past the input range.
-            add(&lake, frame(&[(3, "a")], &[("s", 100.0)]), mode);
-            let mut all = keys(1..=6, &["a", "b"]);
-            all.extend([(3, "c"), (7, "a"), (8, "a")]);
-            let s = |t: i64, s: &str| match (t, s) {
-                (2, "a") | (5, "b") | (8, "a") => Some(t as f64),
-                (3, "a") => Some(300.0),
-                _ => None,
-            };
-            assert_eq!(
-                read(&lake, "s"),
-                expect(&all, s),
-                "{signal_type:?} {mode:?}"
-            );
-            let latest = feature_metadata(&lake)
-                .into_iter()
-                .filter(|r| r.0 == "s")
-                .max_by_key(|r| r.1)
-                .unwrap();
-            assert_eq!((latest.1, latest.3.as_str()), (1, "feature"), "{latest:?}");
-            check_invariant(dir.path());
-        }
     }
 }
 
@@ -1750,8 +1736,8 @@ fn a_primary_sort_key_after_other_index_columns_aligns_tables() {
     check_invariant(dir.path());
 }
 
-/// Features of different signal types in one table are each read their own way, whichever
-/// is requested first.
+/// Features of different signal types in one table, which 0.2 could leave, are each read
+/// their own way, whichever is requested first.
 #[test]
 fn features_sharing_a_table_are_each_read_their_own_way() {
     let (dir, lake) = create();
@@ -1761,18 +1747,17 @@ fn features_sharing_a_table_are_each_read_their_own_way() {
         frame(&rows, &[("f", 1.0), ("g", 2.0)]),
         OverlapMode::Copy,
     );
-    let mut options = AddOptions::default();
-    options.signal_type = SignalType::AsOf;
-    options.feature_params = Some(r#"{"allow_exact_matches": false}"#.into());
-    options.overlap_mode = OverlapMode::Merge;
-    lake.add(vec![frame(&[(2, "a")], &[("f", 10.0)])], &options)
-        .unwrap();
+    let params = r#"{"allow_exact_matches": false}"#;
+    record_version(
+        dir.path(),
+        "f",
+        1,
+        &addr_of(&lake, "f"),
+        "as_of_feature",
+        params,
+    );
     // Without exact matches, `f` at a key is the value at the key before it.
-    let f = expect(&rows, |t, _| match t {
-        2 => Some(1.0),
-        3 => Some(20.0),
-        _ => None,
-    });
+    let f = expect(&rows, |t, _| (t > 1).then_some((t - 1) as f64));
     let g = expect(&rows, |t, _| Some(2.0 * t as f64));
     for names in [["f", "g"], ["g", "f"]] {
         let batch = collect(lake.read(&names, &[], &Dnf::default()).unwrap());

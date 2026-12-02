@@ -14,6 +14,9 @@ from gammalake.tests._model import KEYS, Model, frame, keys
 
 FIELDS = {"timestamp": pa.timestamp("us", tz="UTC"), "symbol": pa.string()}
 WRITES = {"feature": "add_features", "target": "add_targets", "sparse_feature": "add_sparse_features"}
+# The features of each kind of signal type; a feature keeps its kind.
+NAMES = {"dense": "fgh", "sparse_feature": "st", "as_of_feature": "ab"}
+KIND = {name: group for group, names in NAMES.items() for name in names}
 
 
 def write(lake: GammaFeatureLake, signal_type: str, df: pl.DataFrame, overlap_mode: str) -> None:
@@ -39,28 +42,32 @@ def check(path: str, lake: GammaFeatureLake, model: Model) -> None:
     assert_frame_equal(read.select(*exact, *KEYS), model.read(exact))
 
 
-def test_a_sparse_write_of_a_feature_after_the_index_grew_pads_its_table(tmp_path):
+def kind(signal_type: str) -> str:
+    return "dense" if signal_type in ("feature", "target") else signal_type
+
+
+@pytest.mark.parametrize(
+    ("stored", "written"),
+    [(s, w) for s in ("feature", "sparse_feature", "as_of_feature") for w in ("feature", "sparse_feature", "as_of_feature") if s != w],
+)
+def test_writes_that_change_the_kind_of_a_feature_raise_and_write_nothing(tmp_path, stored, written):
     lake = GammaFeatureLake(base_path=str(tmp_path)).initialize()
-    lake.add_features(frame(keys([1, 2], "a"), px=1, vol=10))
+    write(lake, stored, frame(keys([1, 2], "a"), px=1, vol=10), "copy")
     lake.add_features(frame(keys([3, 4], "a"), other=1))
-    lake.add_sparse_features(frame(keys([5], "a"), px=1))
-    read = NativeLake(str(tmp_path), validate=True).read(["px", "vol"]).sort(KEYS)
-    assert read["px"].to_list() == [1.0, 2.0, None, None, 5.0]
-    assert read["vol"].to_list() == [10.0, 20.0, None, None, None]
-
-
-def test_lazy_reads_of_features_sharing_a_table_read_each_its_own_way(tmp_path):
-    lake = GammaFeatureLake(base_path=str(tmp_path)).initialize()
-    lake.add_features(frame(keys([1, 2, 3], "a"), f=1, g=2))
-    lake.add_as_of_features(frame(keys([2], "a"), f=10), params={"allow_exact_matches": False}, overlap_mode="merge")
-    scan = NativeLake(str(tmp_path), validate=True).scan(["f", "g"])
-    assert scan.select("g").collect()["g"].to_list() == [2.0, 4.0, 6.0]
-    assert scan.select("f").collect()["f"].to_list() == [None, 1.0, 20.0]
-    assert scan.collect().select("f", "g").rows() == [(None, 2.0), (1.0, 4.0), (20.0, 6.0)]
+    metadata, index = lake.feature_metadata_frame().collect(), lake.index_frame().collect()
+    for rows, overlap_mode in ((keys([5], "a"), "copy"), (keys([2], "a"), "copy"), (keys([2], "a"), "merge")):
+        with pytest.raises(ValueError, match="only features and targets can be written as each other"):
+            write(lake, written, frame(rows, px=1), overlap_mode)
+    assert_frame_equal(lake.feature_metadata_frame().collect(), metadata)
+    assert_frame_equal(lake.index_frame().collect(), index)
 
 
 def random_writes(path: str, layout: list[str], seed: int, steps: int) -> None:
-    """``steps`` random writes of random signal types, each followed by :func:`check`."""
+    """``steps`` random writes of random signal types, each followed by :func:`check`.
+
+    A write of a feature as another kind of signal type raises and leaves the lake as it was,
+    which the next check confirms.
+    """
     rng = random.Random(seed)
     schema = ArrowSchema.make(pa.schema([(key, FIELDS[key]) for key in layout]))
     lake, model = GammaFeatureLake(base_path=path).initialize(schema), Model()
@@ -69,6 +76,8 @@ def random_writes(path: str, layout: list[str], seed: int, steps: int) -> None:
         top = max((d for d, _ in model.index), default=0)
         low = top + 1 if top < 24 and rng.random() < 0.4 else rng.randint(1, min(max(top, 1), 28))
         rows = [(d, s) for d in range(low, min(low + rng.randint(0, 3), 31) + 1) for s in "abc" if rng.random() < 0.6] or [(low, "a")]
+        overlap_mode = rng.choice(["copy", "merge"])
+        stored = sorted(lake.feature_metadata_frame().collect()["feature_name"].unique())
         if rng.random() < 0.1:
             lake.add_index_rows(frame(rows))
             model.add(rows)
@@ -77,10 +86,16 @@ def random_writes(path: str, layout: list[str], seed: int, steps: int) -> None:
             dense = latest.filter(pl.col("signal_type").is_in(["feature", "target"]))["feature_name"].to_list()
             if len(dense) > 1:
                 lake.consolidate_feature_groups(rng.sample(dense, 2))
+        elif rng.random() < 0.1 and stored:
+            name = rng.choice(stored)
+            signal_type = rng.choice([t for t in ("feature", "target", "sparse_feature", "as_of_feature") if kind(t) != KIND[name]])
+            with pytest.raises(ValueError, match="only features and targets can be written as each other"):
+                write(lake, signal_type, frame(rows, **{name: 1}), overlap_mode)
         else:
-            scales = {name: rng.randint(1, 9) for name in rng.sample("fgh", rng.randint(1, 2))}
-            signal_type = rng.choice(["feature", "target", "sparse_feature", "as_of_feature"])
-            write(lake, signal_type, frame(rows, **scales), rng.choice(["copy", "merge"]))
+            group = rng.choice(list(NAMES))
+            signal_type = rng.choice(["feature", "target"]) if group == "dense" else group
+            scales = {name: rng.randint(1, 9) for name in rng.sample(NAMES[group], rng.randint(1, 2))}
+            write(lake, signal_type, frame(rows, **scales), overlap_mode)
             model.add(rows, **scales)
         check(path, lake, model)
 

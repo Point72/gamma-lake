@@ -859,8 +859,11 @@ def test_read_frame_pins_versions(tmp_path):
 def test_features_sharing_a_table_are_each_read_their_own_way(tmp_path):
     fs = GammaFeatureLake(base_path=str(tmp_path)).initialize()
     fs.add_features(frame(range(1, 6), SYMBOLS, a=1, b=2))
-    params = {"strategy": "backward", "allow_exact_matches": False}
-    fs.add_as_of_features(rows_frame([(2, "A"), (4, "B")], "a", 5), params=params, overlap_mode="merge")
+    # 0.2 recorded a merge that changed a feature's signal type in the feature's own table.
+    params = json.dumps({"strategy": "backward", "allow_exact_matches": False})
+    addr = fs.feature_metadata_frame().collect()["table_addr"][0]
+    version = {"feature_name": ["a"], "version": pa.array([1], pa.int64()), "table_addr": [addr], "owner": ["0.2"]}
+    write_deltalake(fs.feature_metadata, pa.table(version | {"signal_type": ["as_of_feature"], "feature_params": [params]}), mode="append")
     metadata = fs.feature_metadata_frame().collect()
     rows = pl.concat([metadata.filter((pl.col("feature_name") == "a") & (pl.col("version") == 1)), metadata.filter(pl.col("feature_name") == "b")])
     assert rows["table_addr"].n_unique() == 1 and rows["signal_type"].to_list() == ["as_of_feature", "feature"]
@@ -934,23 +937,6 @@ def test_zoned_features_are_stored_in_utc(tmp_path):
     data = frame([1, 2], ["A"]).with_columns(g=pl.col("timestamp").dt.convert_time_zone("America/New_York"))
     fs.add_features(data)
     assert_frame_equal(fs.read(["g"]).select(data.columns).sort(KEYS), data.with_columns(pl.col("g").dt.convert_time_zone("UTC")))
-
-
-def test_a_feature_write_of_an_as_of_feature_writes_an_aligned_table(tmp_path):
-    fs = GammaFeatureLake(base_path=str(tmp_path)).initialize()
-    fs.add_as_of_features(rows_frame([(1, "A"), (3, "B")], "x", 1), params={"strategy": "backward"})
-    # Index keys inside the as-of table's range, which it does not get.
-    fs.add_features(rows_frame([(1, "B"), (2, "A")], "y", 1))
-    fs.add_features(rows_frame([(2, "A"), (3, "B")], "x", 2), overlap_mode="merge")
-    fs.add_features(frame(range(4, 7), SYMBOLS, d=1))
-    versions = fs.feature_metadata_frame().collect().filter(pl.col("feature_name") == "x").sort("version")
-    assert versions["signal_type"].to_list() == ["as_of_feature", "feature"] and versions["table_addr"].n_unique() == 2
-    assert pl.read_delta(fs.get_path(versions["table_addr"][0])).height == 2
-    stored = pl.read_delta(fs.get_path(versions["table_addr"][1])).select(KEYS).sort(KEYS)
-    assert_frame_equal(stored, fs.index_frame(end=ts(3)).collect().select(KEYS).sort(KEYS))
-    native = NativeLake(str(tmp_path), validate=True)
-    assert_frame_equal(native.read_selected(versions[:1]).sort(KEYS), reference_read(fs, versions[:1]))
-    assert_frame_equal(native.read(["x", "d"]).sort(KEYS), reference_read(fs, latest(fs, ["x", "d"])))
 
 
 # --------------------------------------------------------------------- engine

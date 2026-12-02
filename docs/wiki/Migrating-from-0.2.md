@@ -74,10 +74,11 @@ them raises `UnsupportedError`.
 
 0.3 keeps every table that holds a feature or target version aligned with the index, also where 0.2 could not:
 
-- Such a table is padded when the index grows inside its range, also after an as-of or sparse version of one of its
-  features is written to it. 0.2 stopped padding the table then, misaligning the features left in it.
-- A feature or target write of an as-of or sparse feature writes the new version to a new table that lines up with the
-  index. 0.2 merged it into, or copied, the old table, which could lack index keys.
+- A feature keeps its kind of signal type: writing a feature or target as an as-of or sparse feature, or an as-of or
+  sparse feature as any other signal type, raises `ValueError` and writes nothing. Features and targets can still be
+  written as each other. 0.2 wrote such writes into the feature's own table, which could leave it misaligned.
+- A table that 0.2 left holding a feature or target version and an as-of or sparse version is still padded when the
+  index grows inside its range. 0.2 stopped padding it, misaligning the features left in it.
 - Rows are sorted by the primary sort key first, then the other index columns in index order, and `sort_keys` lists them
   in that order. 0.2 sorted them in index order, which misaligned tables when the primary sort key was not the first
   index column; such lakes now read in the new order.

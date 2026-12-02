@@ -728,7 +728,10 @@ class NativeLake:
         null sort key are dropped and the first row of each key is kept. New keys are added to
         the index and every feature and target table is padded so that it stays aligned to the
         index; with ``allow_new_index_values=False``, an input with keys not in the index raises
-        ``ValueError`` and writes nothing.
+        ``ValueError`` and writes nothing. A feature keeps its kind of signal type: writing it
+        with an ``add_*`` method of another kind (feature or target, as-of, sparse) raises
+        ``ValueError`` and writes nothing, while features and targets can be written as each
+        other.
 
         ``overlap_mode`` is ``"copy"`` (write overlapping features to a new table) or
         ``"merge"`` (upsert into the existing one). ``feature_params`` is stored with the new

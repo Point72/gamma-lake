@@ -62,9 +62,10 @@ A write splits its input by the feature table that holds the latest version of e
 - New features get a new table, padded with null rows so that it lines up with the index.
 - Input that overlaps stored rows replaces those features over the input's key range. In copy mode the features move to a
   new table; in merge mode the existing table is updated with a Delta merge.
-- A table that ever held a feature or target version is padded whenever the index grows inside its range, whatever the
-  signal type of the write, because any version in it is read by position. A feature or target write of a feature stored
-  as an as-of or sparse feature writes a new table that holds every index key up to its range, as the old table may not.
+- A feature keeps its kind of signal type: a write of it as another kind fails before anything is written, though
+  features and targets can be written as each other, so as-of and sparse features keep tables of their own. A table
+  that ever held a feature or target version, including one that 0.2 left holding an as-of or sparse version too, is
+  padded whenever the index grows inside its range, because any version in it is read by position.
 
 The index and feature tables are written first and the metadata tables last, so a reader never sees a feature before its
 data. Writes are assumed not to overlap writes from other processes, and reads not to overlap writes; a read that does

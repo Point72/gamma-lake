@@ -104,9 +104,10 @@ columns, before assembly.
 New sparse tables are not padded, and new as-of tables are. Later writes to either kind can add null rows for index keys
 the input does not hold, unless every input row is a new index key. Neither kind is read by position: their read paths
 first align them to the bounded master index with as-of and left joins, respectively, before they enter the same
-positional assembly path. A table that holds a feature or target version is padded as a dense feature group, also after
-an as-of or sparse version is written to it, and a feature or target write of an as-of or sparse feature writes a new
-table that lines up with the index. Each feature is read the way its own signal type says.
+positional assembly path. A feature keeps its kind of signal type, so as-of and sparse features keep tables of their own;
+writing a feature as another kind raises, though features and targets can be written as each other. A table that 0.2
+left holding versions of both kinds is still padded as a dense feature group, and each feature is read the way its own
+signal type says.
 
 ### Reading features
 
