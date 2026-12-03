@@ -35,13 +35,13 @@ classifiers = [
 ]
 
 dependencies = [
-    "ccflow>=0.8",
+    "ccflow>=0.9.4",
     "numpy",
     "packaging",
-    "polars>=1.33.1",
-    "polars-io-tools>=0.2.6,<0.4",
-    "pyarrow>=16",
-    "pydantic>=2",
+    "polars>=2.2.0",
+    "polars-io-tools>=0.3.0,<0.4",
+    "pyarrow>=26.0.1",
+    "pydantic>=2.14.4",
 ]
 
 [project.optional-dependencies]
@@ -63,7 +63,7 @@ develop = [
     "mdformat",
     "mdformat-myst",
     "mdformat-tables>=1",
-    "moto[server]>=5",
+    "moto[server]>=5.2.6",
     "pytest",
     "pytest-cov",
     "ruff",
