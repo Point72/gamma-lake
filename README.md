@@ -98,8 +98,9 @@ common choice. A lake stores one master index Delta table and one Delta table pe
 Dense feature groups persist rows in canonical index order over their covered range. Missing rows inside that range
 are stored explicitly for alignment, while a group may remain shorter when the index grows only beyond its latest
 update. Reads never need keyed joins: the reader pads any missing trailing values during horizontal concatenation. Delta
-files are not assumed to be physically ordered; each source is sorted by the primary sort key, then the other index
-columns, before assembly.
+files are not assumed to be physically ordered; each source's files are read in the order of their primary-sort-key
+statistics, and the source is sorted by the primary sort key, then the other index columns, before assembly only when
+its rows still come out of that order.
 
 New sparse tables are not padded, and new as-of tables are. Later writes to either kind can add null rows for index keys
 the input does not hold, unless every input row is a new index key. Neither kind is read by position: their read paths
@@ -115,7 +116,7 @@ A read:
 
 1. Resolves the minimum set of feature-group tables containing the requested features.
 1. Applies range and supported sort-key predicates to the master index and each source.
-1. Sorts each source by the same key order.
+1. Reads each source in the same key order, sorting only sources whose rows are not stored in that order.
 1. Takes keys from the master index, drops duplicate keys from feature groups, and concatenates the feature values
    horizontally.
 

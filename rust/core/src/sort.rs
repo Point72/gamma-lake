@@ -2,15 +2,113 @@
 
 use std::sync::Arc;
 
+use arrow::array::RecordBatch;
+use arrow::compute::SortOptions;
+use arrow::datatypes::Schema;
+use arrow::row::{OwnedRow, RowConverter, SortField};
 use datafusion::dataframe::DataFrame;
+use datafusion::datasource::MemTable;
 use datafusion::execution::memory_pool::FairSpillPool;
 use datafusion::execution::runtime_env::RuntimeEnvBuilder;
+use datafusion::execution::SessionStateBuilder;
 use datafusion::logical_expr::Expr;
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use datafusion::physical_plan::{execute_stream, SendableRecordBatchStream};
-use futures::StreamExt;
+use datafusion::prelude::SessionContext;
+use futures::{StreamExt, TryStreamExt};
 
 use crate::error::Result;
+
+/// [`sorted_stream`] for a `frame` whose rows may already be in order, as scans through
+/// [`StoredTable::scan_ordered`](crate::store::StoredTable::scan_ordered) usually return them.
+///
+/// The rows are collected in the order the frame returns them, and sorted only when they are
+/// out of order, so ordered rows are neither sorted nor copied. With a `budget`, the rows are
+/// sorted by [`sorted_stream`] without collecting them first.
+pub(crate) async fn ordered_stream(
+    frame: DataFrame,
+    keys: usize,
+    keep_keys: bool,
+    budget: Option<usize>,
+) -> Result<SendableRecordBatchStream> {
+    if budget.is_some() {
+        return sorted_stream(frame, keys, keep_keys, budget).await;
+    }
+    let (state, plan) = frame.into_parts();
+    // One partition, so that the batches come in the order the scan returns them.
+    let one = SessionStateBuilder::new_from_existing(state.clone())
+        .with_config(state.config().clone().with_target_partitions(1))
+        .build();
+    let mut stream = DataFrame::new(one, plan).execute_stream().await?;
+    let schema = stream.schema();
+    let mut order = KeyOrder::new(&schema, keys)?;
+    let mut batches = vec![];
+    while let Some(batch) = stream.try_next().await? {
+        if !order.as_mut().map_or(Ok(true), |o| o.extend(&batch))? {
+            order = None;
+        }
+        batches.push(batch);
+    }
+    if order.is_none() {
+        let table = MemTable::try_new(schema, vec![batches])?;
+        let frame = SessionContext::new_with_state(state).read_table(Arc::new(table))?;
+        return sorted_stream(frame, keys, keep_keys, None).await;
+    }
+    let columns: Vec<usize> = (if keep_keys { 0 } else { keys }..schema.fields().len()).collect();
+    let schema = Arc::new(schema.project(&columns)?);
+    let batches = batches
+        .into_iter()
+        .map(move |batch| Ok(batch.project(&columns)?));
+    Ok(Box::pin(RecordBatchStreamAdapter::new(
+        schema,
+        futures::stream::iter(batches),
+    )))
+}
+
+/// Whether batches are in ascending order of their first `keys` columns, nulls first, as
+/// [`sorted_stream`] sorts them, compared in Arrow's row format.
+struct KeyOrder {
+    converter: RowConverter,
+    keys: usize,
+    last: Option<OwnedRow>,
+}
+
+impl KeyOrder {
+    /// `None` when the key columns have types the row format cannot compare.
+    fn new(schema: &Schema, keys: usize) -> Result<Option<Self>> {
+        let fields: Vec<_> = schema.fields()[..keys]
+            .iter()
+            .map(|f| {
+                SortField::new_with_options(f.data_type().clone(), SortOptions::new(false, true))
+            })
+            .collect();
+        if !RowConverter::supports_fields(&fields) {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            converter: RowConverter::new(fields)?,
+            keys,
+            last: None,
+        }))
+    }
+
+    /// Whether `batch` is in order and continues the order of the batches before it.
+    fn extend(&mut self, batch: &RecordBatch) -> Result<bool> {
+        if batch.num_rows() == 0 {
+            return Ok(true);
+        }
+        let rows = self
+            .converter
+            .convert_columns(&batch.columns()[..self.keys])?;
+        let ordered = self
+            .last
+            .as_ref()
+            .is_none_or(|last| last.row() <= rows.row(0))
+            && (1..rows.num_rows()).all(|i| rows.row(i - 1) <= rows.row(i));
+        self.last = Some(rows.row(rows.num_rows() - 1).owned());
+        Ok(ordered)
+    }
+}
 
 /// `frame` sorted by its first `keys` columns (ascending, nulls first), without the key
 /// columns unless `keep_keys`. With a `budget`, the sort is limited to that many bytes and
@@ -156,5 +254,68 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(values, (0..10_000).collect::<Vec<_>>());
+    }
+
+    /// A frame of `k` and an equal `v`, with one batch per element of `batches`.
+    fn batches_frame(batches: Vec<Vec<Option<i64>>>) -> DataFrame {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("k", DataType::Int64, true),
+            Field::new("v", DataType::Int64, true),
+        ]));
+        let batches = batches
+            .into_iter()
+            .map(|values| {
+                let column = Arc::new(Int64Array::from(values)) as _;
+                RecordBatch::try_new(schema.clone(), vec![Arc::clone(&column), column]).unwrap()
+            })
+            .collect();
+        let table = MemTable::try_new(schema, vec![batches]).unwrap();
+        SessionContext::new().read_table(Arc::new(table)).unwrap()
+    }
+
+    fn ordered(batches: Vec<Vec<Option<i64>>>) -> Vec<RecordBatch> {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let stream = ordered_stream(batches_frame(batches), 1, false, None)
+                .await
+                .unwrap();
+            stream.try_collect::<Vec<_>>().await.unwrap()
+        })
+    }
+
+    fn values(batches: &[RecordBatch]) -> Vec<Option<i64>> {
+        batches
+            .iter()
+            .flat_map(|batch| {
+                let column = batch.column(0).as_any().downcast_ref::<Int64Array>();
+                column.unwrap().iter().collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rows_in_order_are_not_sorted() {
+        let batches = ordered(vec![vec![Some(1)], vec![Some(2), Some(3)]]);
+        // The batches as scanned, without the key column.
+        let rows: Vec<_> = batches.iter().map(RecordBatch::num_rows).collect();
+        assert_eq!(rows, [1, 2]);
+        assert_eq!(batches[0].schema().field(0).name(), "v");
+        assert_eq!(values(&batches), [Some(1), Some(2), Some(3)]);
+    }
+
+    #[test]
+    fn rows_out_of_order_are_sorted() {
+        let cases = [
+            // Each batch is in order, but not the second after the first.
+            (
+                vec![vec![Some(1), Some(3)], vec![Some(2)]],
+                vec![Some(1), Some(2), Some(3)],
+            ),
+            // Nulls sort first.
+            (vec![vec![Some(1), None]], vec![None, Some(1)]),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(values(&ordered(input)), expected);
+        }
     }
 }

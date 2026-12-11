@@ -51,6 +51,11 @@ Filters arrive as a predicate in disjunctive normal form (an OR of ANDs of colum
 sort keys, since those are the only columns shared by the index and every feature table. DataFusion executes the scan of
 each table, applying the predicate and the projection to the Parquet files.
 
+The default backend reads the files of the index and of each dense table in the order of their minimum, then maximum,
+primary sort key, split into ranges that are decoded in parallel and returned in that order. The core checks that the
+rows arrive in key order and sorts a table only when they do not, as when merges, or writes inside the table's range,
+leave files whose ranges overlap. Under `memory_limit`, every table is sorted instead; see [Memory](#memory).
+
 When `NativeLake` is opened with `validate=True`, a read also checks that the sort keys of every dense table it reads match
 the index row by row, and fails on the first mismatch.
 
@@ -108,10 +113,10 @@ cores, use CPU affinity (`taskset`) as well. Polars has its own pool, set with `
 
 ## Memory
 
-By default a read sorts the tables it reads in memory, up to 16 at once, so its peak memory is about the size of the data it reads, and
-more for tables stored out of key order. A write holds in memory its input, the index rows up to the input's largest
-primary key and the metadata tables; a copy-mode overlap also holds every row of the table it rewrites. The 0.2 engine
-did the same, and `memory_limit` does not apply to writes.
+By default a read decodes the tables it reads into memory, up to 16 at once, and sorts those stored out of key order, so
+its peak memory is about the size of the data it reads, and more for the tables it sorts. A write holds in memory its
+input, the index rows up to the input's largest primary key and the metadata tables; a copy-mode overlap also holds
+every row of the table it rewrites. The 0.2 engine did the same, and `memory_limit` does not apply to writes.
 
 The `memory_limit` option (`NativeLake(memory_limit=...)`, `GammaFeatureLake(memory_limit=...)`,
 `LakeOptions::memory_limit` in Rust) bounds the memory a read uses for sorting. The
