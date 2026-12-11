@@ -92,6 +92,21 @@ pub trait StoredTable: Send + Sync {
         batch_size: usize,
     ) -> Result<TableScan>;
 
+    /// Scans as [`StoredTable::scan`] does, returning rows in ascending order of the `order`
+    /// columns, nulls first, where the store can do so without sorting them, for example by
+    /// reading its files in the order of their statistics. The order is not guaranteed: a lake
+    /// checks it and sorts rows that are out of order. This default is [`StoredTable::scan`].
+    async fn scan_ordered(
+        &self,
+        columns: Option<&[String]>,
+        dnf: &Dnf,
+        batch_size: usize,
+        order: &[String],
+    ) -> Result<TableScan> {
+        let _ = order;
+        self.scan(columns, dnf, batch_size).await
+    }
+
     /// Commits `batch` as new rows. `batch` has the columns of [`StoredTable::schema`].
     async fn append(self: Box<Self>, batch: RecordBatch) -> Result<()>;
 

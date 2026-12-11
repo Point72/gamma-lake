@@ -24,6 +24,7 @@
 * [bugfix] Each feature is read the way its own signal type says, also when a table holds features of different signal types, instead of the way the first feature requested from the table is.
 * [feature] Store list and struct features; copy-mode overlaps widen numeric types as Polars does.
 * [feature] With the `datafusion` extra, `GammaFeatureLake.feature_table` and `NativeLake.feature_table` return features as a DataFusion table for SQL, with filters on sort keys pushed into the scan.
+* [feature] Reads scan the files of each Delta table in the order of their sort-key statistics, decoding them in parallel, and sort only tables whose rows are not stored in key order. Other Rust backends can do the same through `StoredTable::scan_ordered`.
 * [feature] The `GAMMA_LAKE_THREADS` environment variable sets the core's parallelism.
 * [cleanup] Lakes written by 0.2.0 read unchanged, and the core writes parquet files with the same settings as the `deltalake` writer.
 * [cleanup] `deltalake` is no longer a runtime dependency. `numpy` is a new one, and `pyarrow` 16 and `polars-io-tools` 0.2.6 are the minimum versions.

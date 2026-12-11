@@ -14,11 +14,21 @@ use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use deltalake::arrow::array::RecordBatch;
-use deltalake::arrow::compute::cast;
+use deltalake::arrow::compute::{cast, lexsort_to_indices, SortColumn};
 use deltalake::arrow::datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit};
 use deltalake::datafusion::catalog::Session;
+use deltalake::datafusion::common::runtime::SpawnedTask;
+use deltalake::datafusion::common::tree_node::{Transformed, TreeNode};
 use deltalake::datafusion::common::{Column, TableReference};
+use deltalake::datafusion::datasource::physical_plan::{
+    FileGroup, FileGroupPartitioner, FileScanConfig, FileScanConfigBuilder,
+};
+use deltalake::datafusion::datasource::source::DataSourceExec;
+use deltalake::datafusion::error::DataFusionError;
+use deltalake::datafusion::execution::TaskContext;
 use deltalake::datafusion::logical_expr::{cast as cast_expr, Expr};
+use deltalake::datafusion::physical_optimizer::pruning::PruningStatistics;
+use deltalake::datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties};
 use deltalake::datafusion::prelude::{DataFrame, SessionContext};
 use deltalake::delta_datafusion::{DeltaColumn, DeltaSessionContext};
 use deltalake::kernel::transaction::{CommitBuilder, CommitProperties, TransactionError};
@@ -33,7 +43,7 @@ use futures::{StreamExt, TryStreamExt};
 use gamma_lake_core::runtime::threads;
 use gamma_lake_core::store::{
     before_first_commit, entangled, extends, segments, version_at, CreateOptions, StoredTable,
-    TableScan, TableStore,
+    TableScan, TableStore, TableStream,
 };
 use gamma_lake_core::{Dnf, Error, Result};
 use serde_json::{json, Value};
@@ -84,7 +94,9 @@ fn delta_err(e: DeltaTableError) -> Error {
 
 /// The frame over delta-rs's DataFusion provider that [`StoredTable::scan`] executes, and
 /// the schema of its output. `longs` are the columns of `stored_schema` that the table stores
-/// as longs; they are cast to their types in `stored_schema` before `dnf` filters them.
+/// as longs; they are cast to their types in `stored_schema` before `dnf` filters them. With
+/// `in_order`, the plan keeps the files of the scan in one partition, in the order delta-rs
+/// lists them, for [`in_key_order`] to reorder.
 fn scan_frame(
     provider: Arc<dyn deltalake::datafusion::catalog::TableProvider>,
     stored_schema: SchemaRef,
@@ -92,12 +104,23 @@ fn scan_frame(
     columns: Option<&[String]>,
     dnf: &Dnf,
     batch_size: usize,
+    in_order: bool,
 ) -> Result<(DataFrame, SchemaRef)> {
     let relation = "t";
-    let ctx = gamma_lake_core::runtime::session_context(&[(
-        "datafusion.execution.batch_size",
-        batch_size.to_string(),
-    )])?;
+    let mut overrides = vec![("datafusion.execution.batch_size", batch_size.to_string())];
+    if in_order {
+        overrides.extend([
+            (
+                "datafusion.optimizer.repartition_file_scans",
+                "false".into(),
+            ),
+            (
+                "datafusion.optimizer.enable_round_robin_repartition",
+                "false".into(),
+            ),
+        ]);
+    }
+    let ctx = gamma_lake_core::runtime::session_context(&overrides)?;
     let mut frame = ctx.read_table(provider)?.alias(relation)?;
     if !longs.is_empty() {
         let expressions = frame
@@ -749,6 +772,134 @@ impl DeltaStored {
             .map_err(|e| commit_err(name, e))?;
         Ok(())
     }
+
+    /// The rank of each file of this version, by its path, in ascending order of the file's
+    /// minimum and then maximum value of column `key`. `None` when a file has no statistics
+    /// on `key`, or has a deletion vector, which delta-rs reads in a single partition.
+    fn ranks(&self, key: &str) -> Result<Option<HashMap<StorePath, usize>>> {
+        let snapshot = self.table.snapshot().map_err(delta_err)?;
+        let files = snapshot.log_data();
+        if files
+            .iter()
+            .any(|file| file.deletion_vector_descriptor().is_some())
+        {
+            return Ok(None);
+        }
+        let key = Column::from_name(key);
+        let (Some(min), Some(max)) = (files.min_values(&key), files.max_values(&key)) else {
+            return Ok(None);
+        };
+        if min.null_count() > 0 || max.null_count() > 0 {
+            return Ok(None);
+        }
+        let bounds = [min, max].map(|values| SortColumn {
+            values,
+            options: None,
+        });
+        let Ok(order) = lexsort_to_indices(&bounds, None) else {
+            return Ok(None);
+        };
+        // delta-rs names a scanned file by its object store path from the store's root.
+        let root = StorePath::from_url_path(self.table.table_url().path())
+            .map_err(|e| Error::Store(Box::new(e)))?;
+        let paths: Vec<StorePath> = files
+            .iter()
+            .map(|file| {
+                root.parts()
+                    .chain(file.object_store_path().parts())
+                    .collect()
+            })
+            .collect();
+        Ok(Some(
+            order
+                .values()
+                .iter()
+                .enumerate()
+                .map(|(rank, &file)| (paths[file as usize].clone(), rank))
+                .collect(),
+        ))
+    }
+}
+
+/// `plan`, a scan of one partition, with its Parquet files read in the order of `ranks` and
+/// split into partitions that are contiguous in that order, so that the partitions, read one
+/// after another, read the files in order. `None` when `plan` is not a scan of one partition
+/// over one Parquet file scan, or reads a file that `ranks` does not rank.
+fn in_key_order(
+    plan: Arc<dyn ExecutionPlan>,
+    ranks: &HashMap<StorePath, usize>,
+) -> Result<Option<Arc<dyn ExecutionPlan>>> {
+    if plan.output_partitioning().partition_count() != 1 {
+        return Ok(None);
+    }
+    let (mut scans, mut partitions) = (0, 0);
+    let plan = plan
+        .transform_up(|node| {
+            let Some(config) = node
+                .downcast_ref::<DataSourceExec>()
+                .and_then(|exec| exec.data_source().downcast_ref::<FileScanConfig>())
+                .cloned()
+            else {
+                return Ok(Transformed::no(node));
+            };
+            scans += 1;
+            let ranked: Option<Vec<_>> = config
+                .file_groups
+                .iter()
+                .flat_map(FileGroup::iter)
+                .map(|file| {
+                    let rank = ranks.get(&file.object_meta.location);
+                    Some((*rank.filter(|_| file.range.is_none())?, file.clone()))
+                })
+                .collect();
+            let Some(mut files) = ranked else {
+                return Ok(Transformed::no(node));
+            };
+            files.sort_by_key(|(rank, _)| *rank);
+            let files = FileGroup::new(files.into_iter().map(|(_, file)| file).collect());
+            // Splits the files by size into contiguous ranges, as DataFusion splits a scan.
+            let groups = FileGroupPartitioner::new()
+                .with_target_partitions(threads())
+                .repartition_file_groups(std::slice::from_ref(&files))
+                .unwrap_or_else(|| vec![files]);
+            partitions = groups.len();
+            // Each partition reads its own files in order, without stealing other partitions'.
+            let config = FileScanConfigBuilder::from(config)
+                .with_file_groups(groups)
+                .with_preserve_order(true)
+                .build();
+            Ok(Transformed::yes(
+                DataSourceExec::from_data_source(config) as Arc<dyn ExecutionPlan>
+            ))
+        })?
+        .data;
+    let rewritten = scans == 1 && plan.output_partitioning().partition_count() == partitions;
+    Ok(rewritten.then_some(plan))
+}
+
+/// The batches of `plan`'s partitions in partition order. The partitions run concurrently,
+/// each collecting its batches until its turn.
+fn partitions_in_order(plan: Arc<dyn ExecutionPlan>, task: Arc<TaskContext>) -> TableStream {
+    let count = plan.output_partitioning().partition_count();
+    let partitions = futures::stream::iter(0..count)
+        .map(move |partition| {
+            let (plan, task) = (Arc::clone(&plan), Arc::clone(&task));
+            SpawnedTask::spawn(async move {
+                plan.execute(partition, task)?.try_collect::<Vec<_>>().await
+            })
+            .join_unwind()
+        })
+        .buffered(threads());
+    Box::pin(partitions.flat_map(|partition| {
+        let batches = match partition {
+            Ok(Ok(batches)) => batches.into_iter().map(Ok).collect(),
+            Ok(Err(e)) => vec![Err(Error::from(e))],
+            Err(e) => vec![Err(Error::DataFusion(DataFusionError::External(Box::new(
+                e,
+            ))))],
+        };
+        futures::stream::iter(batches)
+    }))
 }
 
 #[async_trait]
@@ -770,6 +921,7 @@ impl StoredTable for DeltaStored {
             columns,
             dnf,
             batch_size,
+            false,
         )?;
         let stream = frame
             .execute_stream()
@@ -778,6 +930,46 @@ impl StoredTable for DeltaStored {
         Ok(TableScan {
             schema,
             stream: Box::pin(stream),
+        })
+    }
+
+    /// Reads the table's files in ascending order of their statistics on the first `order`
+    /// column, in partitions that are contiguous in that order and read concurrently. Rows
+    /// come out in order when each file holds its rows in order and the files' key ranges do
+    /// not overlap, as appends of rows in key order leave them. Tables with deletion vectors,
+    /// or files without statistics on that column, are scanned as [`StoredTable::scan`] does.
+    async fn scan_ordered(
+        &self,
+        columns: Option<&[String]>,
+        dnf: &Dnf,
+        batch_size: usize,
+        order: &[String],
+    ) -> Result<TableScan> {
+        let Some(ranks) = order
+            .first()
+            .map(|key| self.ranks(key))
+            .transpose()?
+            .flatten()
+        else {
+            return self.scan(columns, dnf, batch_size).await;
+        };
+        let (frame, schema) = scan_frame(
+            self.table.table_provider().await?,
+            self.schema(),
+            &self.longs,
+            columns,
+            dnf,
+            batch_size,
+            true,
+        )?;
+        let task = Arc::new(frame.task_ctx());
+        let plan = frame.create_physical_plan().await?;
+        let Some(plan) = in_key_order(plan, &ranks)? else {
+            return self.scan(columns, dnf, batch_size).await;
+        };
+        Ok(TableScan {
+            schema,
+            stream: partitions_in_order(plan, task),
         })
     }
 
@@ -1299,6 +1491,60 @@ mod tests {
     }
 
     #[test]
+    fn ordered_scans_read_files_in_key_order() {
+        use deltalake::arrow::array::{Float64Array, Int64Array};
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut store =
+            DeltaStore::new(dir.path().to_str().unwrap(), DeltaOptions::default()).unwrap();
+        // Uncompressed files of several row groups, large enough for the scan to split them.
+        store.properties = WriterProperties::builder()
+            .set_compression(Compression::UNCOMPRESSED)
+            .set_max_row_group_row_count(Some(50_000))
+            .build();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("k", DataType::Int64, true),
+            Field::new("v", DataType::Float64, true),
+        ]));
+        let batch = |keys: std::ops::Range<i64>| {
+            let values = Float64Array::from_iter_values(keys.clone().map(|k| k as f64));
+            let keys = Int64Array::from_iter_values(keys);
+            RecordBatch::try_new(schema.clone(), vec![Arc::new(keys), Arc::new(values)]).unwrap()
+        };
+        let n = 250_000;
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            // Committed out of key order.
+            store
+                .create("t", batch(2 * n..3 * n), &CreateOptions::default())
+                .await
+                .unwrap();
+            for keys in [0..n, n..2 * n] {
+                let table = store.open("t").await.unwrap().unwrap();
+                table.append(batch(keys)).await.unwrap();
+            }
+            let table = store.open("t").await.unwrap().unwrap();
+            let scan = table
+                .scan_ordered(None, &Dnf::default(), 8192, &["k".into()])
+                .await
+                .unwrap();
+            let batches: Vec<RecordBatch> = scan.stream.try_collect().await.unwrap();
+            let keys: Vec<i64> = batches
+                .iter()
+                .flat_map(|b| {
+                    b.column(0)
+                        .as_any()
+                        .downcast_ref::<Int64Array>()
+                        .unwrap()
+                        .values()
+                        .to_vec()
+                })
+                .collect();
+            assert_eq!(keys, (0..3 * n).collect::<Vec<_>>());
+        });
+    }
+
+    #[test]
     fn window_scans_read_fewer_files() {
         use deltalake::arrow::array::Int64Array;
         use deltalake::datafusion::physical_plan::displayable;
@@ -1334,7 +1580,7 @@ mod tests {
             for dnf in [Dnf::default(), window] {
                 let provider = table.table_provider().await.unwrap();
                 let (frame, _) =
-                    scan_frame(provider, schema.clone(), &[], None, &dnf, 1024).unwrap();
+                    scan_frame(provider, schema.clone(), &[], None, &dnf, 1024, false).unwrap();
                 let plan = frame.create_physical_plan().await.unwrap();
                 let text = displayable(plan.as_ref()).indent(true).to_string();
                 files.push(text.matches(".parquet").count());

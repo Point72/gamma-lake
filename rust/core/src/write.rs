@@ -705,7 +705,14 @@ impl Planner<'_> {
             .iter()
             .map(|field| field.name().clone())
             .collect::<Vec<_>>();
-        let scan = checked_scan(table, Some(&columns), &dnf, self.lake.options.batch_size).await?;
+        let scan = checked_scan(
+            table,
+            Some(&columns),
+            &dnf,
+            self.lake.options.batch_size,
+            &[],
+        )
+        .await?;
         let source = scan.schema.clone();
         let batch = concat_batches(&source, &scan.stream.try_collect::<Vec<_>>().await?)?;
         let columns = schema
@@ -970,7 +977,7 @@ impl Lake {
         dnf: &Dnf,
     ) -> Result<(Box<dyn StoredTable>, RecordBatch)> {
         let table = self.table(name).await?;
-        let scan = checked_scan(table.as_ref(), None, dnf, self.options.batch_size).await?;
+        let scan = checked_scan(table.as_ref(), None, dnf, self.options.batch_size, &[]).await?;
         let batch = concat_batches(&scan.schema, &scan.stream.try_collect::<Vec<_>>().await?)?;
         Ok((table, batch))
     }
