@@ -147,6 +147,20 @@ def test_rearranged_tables_read_the_same(appended, layout, features, start, end)
     assert_reads_match(fs, ref, features, start, end)
 
 
+def test_merges_write_their_files_in_key_order(appended):
+    """A merge over part of the range and past its end leaves files that read in key order by their statistics."""
+    fs, ref = appended
+    merged = chunk(np.arange(10, DAYS + 10), np.random.default_rng(1))
+    fs.add_features(merged, overlap_mode="merge")
+    ref = pl.concat([ref.filter(pl.col("timestamp") < merged["timestamp"].min()), merged]).sort(KEYS)
+    for path in tables(fs):
+        files = [pl.read_parquet(uri, columns=KEYS) for uri in DeltaTable(path).file_uris()]
+        files.sort(key=lambda f: (f["timestamp"].min(), f["timestamp"].max()))
+        rows = pl.concat(files)
+        assert rows.equals(rows.sort(KEYS)), path
+    assert_reads_match(fs, ref, ["f1", "f2"])
+
+
 @pytest.mark.parametrize("features, start, end", READS)
 def test_files_without_key_statistics_read_the_same(appended, features, start, end):
     """Files committed out of key order, some without statistics on the keys to rank them by."""

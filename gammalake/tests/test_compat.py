@@ -279,7 +279,12 @@ def _settings(path: Path) -> dict[str, list[tuple]]:
         for log in sorted((table / "_delta_log").glob("*.json")):
             actions = []
             lines = list(map(json.loads, log.read_text().splitlines()))
-            # Neither engine keeps key order through a merge's join.
+            for info in (a["commitInfo"] for a in lines if "commitInfo" in a):
+                # The old engine merges with a Delta MERGE, which does not keep key order. The
+                # new one replaces the merged range with its rows in key order, a WRITE with a
+                # predicate; test_native_ordered checks the order of the files it writes.
+                if info.get("operation") == "WRITE" and info.get("operationParameters", {}).get("predicate"):
+                    info["operation"] = "MERGE"
             merge = any(a.get("commitInfo", {}).get("operation") == "MERGE" for a in lines)
             for action in lines:
                 if "protocol" in action:

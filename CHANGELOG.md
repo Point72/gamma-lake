@@ -25,6 +25,7 @@
 * [feature] Store list and struct features; copy-mode overlaps widen numeric types as Polars does.
 * [feature] With the `datafusion` extra, `GammaFeatureLake.feature_table` and `NativeLake.feature_table` return features as a DataFusion table for SQL, with filters on sort keys pushed into the scan.
 * [feature] Reads scan the files of each Delta table in the order of their sort-key statistics, decoding them in parallel, and sort only tables whose rows are not stored in key order. Other Rust backends can do the same through `StoredTable::scan_ordered`.
+* [feature] Merge-mode overlaps rewrite the files the input's key range touches with the merged rows in key order, in one Delta write, so merged tables read without sorting. Tables with deletion vectors or without statistics on the primary sort key are still merged with a Delta merge.
 * [feature] The `GAMMA_LAKE_THREADS` environment variable sets the core's parallelism.
 * [cleanup] Lakes written by 0.2.0 read unchanged, and the core writes parquet files with the same settings as the `deltalake` writer.
 * [cleanup] `deltalake` is no longer a runtime dependency. `numpy` is a new one, and `pyarrow` 16 and `polars-io-tools` 0.2.6 are the minimum versions.

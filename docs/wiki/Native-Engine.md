@@ -53,8 +53,8 @@ each table, applying the predicate and the projection to the Parquet files.
 
 The default backend reads the files of the index and of each dense table in the order of their minimum, then maximum,
 primary sort key, split into ranges that are decoded in parallel and returned in that order. The core checks that the
-rows arrive in key order and sorts a table only when they do not, as when merges, or writes inside the table's range,
-leave files whose ranges overlap. Under `memory_limit`, every table is sorted instead; see [Memory](#memory).
+rows arrive in key order and sorts a table only when they do not, as when writes inside the table's range leave files
+whose ranges overlap. Under `memory_limit`, every table is sorted instead; see [Memory](#memory).
 
 When `NativeLake` is opened with `validate=True`, a read also checks that the sort keys of every dense table it reads match
 the index row by row, and fails on the first mismatch.
@@ -66,7 +66,9 @@ A write splits its input by the feature table that holds the latest version of e
 - Keys after the end of everything stored append to the index and to the tables.
 - New features get a new table, padded with null rows so that it lines up with the index.
 - Input that overlaps stored rows replaces those features over the input's key range. In copy mode the features move to a
-  new table; in merge mode the existing table is updated with a Delta merge.
+  new table; in merge mode the existing table is updated in place. The default backend rewrites the files the input's
+  key range touches with the merged rows in key order, in one Delta write, and falls back to a Delta merge for tables
+  with deletion vectors or without statistics on the primary sort key.
 - A feature keeps its kind of signal type: a write of it as another kind fails before anything is written, though
   features and targets can be written as each other, so as-of and sparse features keep tables of their own. A table
   that ever held a feature or target version, including one that 0.2 left holding an as-of or sparse version too, is
@@ -92,8 +94,8 @@ all.
 ## Files
 
 Every table of the default backend is an unpartitioned Delta table of parquet files, compressed with zstd unless
-`DeltaOptions.compression` selects another codec. Rows are in key order, except in files written by merges, and a row
-group holds up to about a million rows.
+`DeltaOptions.compression` selects another codec. Rows are in key order, except in files written by a fallback Delta
+merge, and a row group holds up to about a million rows.
 
 ## Threads
 
