@@ -1545,6 +1545,51 @@ mod tests {
     }
 
     #[test]
+    fn files_are_ranked_only_by_columns_with_statistics() {
+        use deltalake::arrow::array::Int64Array;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = DeltaStore::new(dir.path().to_str().unwrap(), DeltaOptions::default()).unwrap();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("k", DataType::Int64, true),
+            Field::new("v", DataType::Int64, true),
+        ]));
+        let batch = |k: i64| {
+            let column = || Arc::new(Int64Array::from(vec![k])) as _;
+            RecordBatch::try_new(schema.clone(), vec![column(), column()]).unwrap()
+        };
+        let mut options = CreateOptions::default();
+        options.stats_columns = vec!["v".into()];
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            store.create("t", batch(2), &options).await.unwrap();
+            let table = store.open("t").await.unwrap().unwrap();
+            table.append(batch(1)).await.unwrap();
+            let table = DeltaTableBuilder::from_url(store.table_url("t").unwrap())
+                .unwrap()
+                .load()
+                .await
+                .unwrap();
+            let (schema, longs) = table_schema(&table).unwrap();
+            let stored = DeltaStored {
+                name: "t".into(),
+                table,
+                schema,
+                longs,
+                properties: store.properties.clone(),
+                target_file_size: store.target_file_size,
+                tag: None,
+            };
+            assert!(stored.ranks("k").unwrap().is_none());
+            let ranks = stored.ranks("v").unwrap().unwrap();
+            assert_eq!(
+                ranks.values().copied().collect::<HashSet<_>>(),
+                HashSet::from([0, 1])
+            );
+        });
+    }
+
+    #[test]
     fn window_scans_read_fewer_files() {
         use deltalake::arrow::array::Int64Array;
         use deltalake::datafusion::physical_plan::displayable;
