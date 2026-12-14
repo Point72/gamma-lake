@@ -238,7 +238,7 @@ Gamma Lake assumes that writes to a lake do not overlap, and that reads do not o
 process one at a time and leaves the rest to the caller:
 
 - Writes from several processes must hold one lake-wide lock around each `add_*`, `add_index_rows`,
-  `consolidate_feature_groups`, `annotate` and `restore_to_timestamp` call: a file lock on a shared file system, for
+  `consolidate_feature_groups`, `annotate`, `restore_to_timestamp` and `sort_tables` call: a file lock on a shared file system, for
   example, or a lock service for an object store. Without one, writes are assumed to run one at a time; two that
   overlap can misalign the lake's tables when either adds index rows, even if they write different keys and features.
   Writes that add no index rows, as `allow_new_index_values=False` ensures, may overlap one another.
@@ -319,8 +319,8 @@ Rollback identifies the failed write's commits by transaction id and preserves u
 write cannot be undone without removing another writer's changes, it is not rolled back; it remains `failed` and raises
 `PartialWriteError` naming the affected tables. Every table is checked before any is reverted, so this normally leaves
 the tables as the write left them; a table that another writer changes while the rollback runs stops it there, after
-the tables already reverted. Other operations, such as `annotate`, `consolidate_feature_groups` and runtime-feature
-methods, are not logged.
+the tables already reverted. Other operations, such as `annotate`, `consolidate_feature_groups`, `sort_tables` and
+runtime-feature methods, are not logged.
 
 ## Documentation
 

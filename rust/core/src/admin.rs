@@ -18,6 +18,7 @@ use crate::lake::{feature_rows, latest, FeatureRow, Lake, SelectedFeature};
 use crate::lock::write_lock;
 use crate::predicate::{Dnf, Op, Term};
 use crate::runtime::block_on;
+use crate::sort::in_key_order;
 use crate::store::{now_micros, StoredTable};
 use crate::write::{
     assemble, cast_into, commit, coverage_values, new_table_addr, Action, Commits, SignalType,
@@ -372,6 +373,49 @@ impl Lake {
                 committed = restore(addr.to_string(), committed).await?;
             }
             Ok(())
+        })?
+    }
+
+    /// Rewrites the index and each table of features or targets whose rows a scan in key order
+    /// does not return in key order, so that reads need not sort them, and returns the
+    /// addresses of the tables rewritten. Rows go out of order when files written outside the
+    /// lake, a Delta merge, or writes inside a table's range leave files whose key ranges
+    /// overlap or whose rows are out of order.
+    ///
+    /// Each table is checked by scanning its keys and rewritten in one commit that changes no
+    /// values. Like [`Lake::restore`], this is not atomic across tables: a failure after the
+    /// first table was rewritten is an [`Error::Write`]. Stores whose tables
+    /// [`StoredTable::rewrite_ordered`] does not rewrite are left as they are.
+    pub fn sort_tables(&self) -> Result<Vec<String>> {
+        let lock = write_lock(self.store.location())?;
+        let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        block_on(async {
+            let rows = feature_rows(&self.read_batch(&self.options.feature_metadata_path).await?)?;
+            let dense = rows.iter().filter(|row| {
+                let kind = row.signal_type.as_deref().and_then(SignalType::parse);
+                kind.is_some_and(|kind| kind.dense())
+            });
+            let tables: BTreeSet<&str> = dense.filter_map(stored).collect();
+            let mut rewritten = vec![];
+            for addr in std::iter::once(self.options.index_path.as_str()).chain(tables) {
+                let sort = async {
+                    let table = self.table(addr).await?;
+                    let keys = &self.sort_keys;
+                    let scan = table
+                        .scan_ordered(Some(keys), &Dnf::default(), self.options.batch_size, keys)
+                        .await?;
+                    if in_key_order(scan, keys.len()).await? {
+                        return Ok(false);
+                    }
+                    table.rewrite_ordered(keys).await
+                };
+                match sort.await {
+                    Ok(true) => rewritten.push(addr.to_string()),
+                    Ok(false) => {}
+                    Err(e) => return Err(after(format!("sorting table {addr}"), rewritten, e)),
+                }
+            }
+            Ok(rewritten)
         })?
     }
 

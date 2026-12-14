@@ -19,6 +19,7 @@ from pathlib import Path
 import polars as pl
 import pyarrow.parquet as pq
 import pytest
+from deltalake import DeltaTable, write_deltalake
 from polars.testing import assert_frame_equal
 
 from gammalake import GammaFeatureLake
@@ -219,6 +220,26 @@ def test_features_the_old_engine_stores_as_longs_keep_their_types(tmp_path):
     )
     assert_frame_equal(lake.agree([*TEMPORAL, "g"]), canonical(expected))
     lake.metadata_agrees()
+
+
+def test_tables_left_out_of_order_are_sorted_by_the_new_engine(tmp_path):
+    """A table a 0.2 merge left out of key order, and one storing features as longs whose rows were shuffled, are
+    rewritten in key order. Both engines read the same before and after."""
+    many = [f"s{i:04}" for i in range(2_000)]
+    lake = Engines(tmp_path / "lake")
+    lake.run("old", "initialize")
+    lake.run("old", "add_features", frame(keys(range(1, 21), many), f=1), owner="compat")
+    lake.run("old", "add_features", _temporal(keys(range(1, 21), many)), owner="compat")
+    lake.run("old", "add_features", frame(keys(range(5, 15), many), f=2), owner="compat", overlap_mode="merge")
+    fs = GammaFeatureLake(base_path=str(lake.path))
+    addr = dict(fs.feature_metadata_frame().collect().select("feature_name", "table_addr").iter_rows())
+    longs = fs.get_path(addr["dt_ms"])
+    stored = pl.from_arrow(DeltaTable(longs).to_pyarrow_table())
+    write_deltalake(longs, stored.sample(fraction=1.0, shuffle=True, seed=0).rechunk().to_arrow(), mode="overwrite")
+    before = lake.agree(["f", *TEMPORAL])
+    assert sorted(fs.sort_tables()) == sorted([addr["f"], addr["dt_ms"]])
+    assert fs.sort_tables() == []
+    assert_frame_equal(lake.agree(["f", *TEMPORAL]), before)
 
 
 def _file_settings(path: Path, merged: bool) -> tuple:

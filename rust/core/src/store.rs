@@ -107,6 +107,15 @@ pub trait StoredTable: Send + Sync {
         self.scan(columns, dnf, batch_size).await
     }
 
+    /// Rewrites the table's rows in ascending order of the `order` columns, nulls first, in one
+    /// commit, so that [`StoredTable::scan_ordered`] returns them in order without sorting.
+    /// Returns whether the store rewrote them. This default rewrites nothing, for stores whose
+    /// scans gain nothing from it.
+    async fn rewrite_ordered(self: Box<Self>, order: &[String]) -> Result<bool> {
+        let _ = order;
+        Ok(false)
+    }
+
     /// Commits `batch` as new rows. `batch` has the columns of [`StoredTable::schema`].
     async fn append(self: Box<Self>, batch: RecordBatch) -> Result<()>;
 

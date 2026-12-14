@@ -26,6 +26,7 @@
 * [feature] With the `datafusion` extra, `GammaFeatureLake.feature_table` and `NativeLake.feature_table` return features as a DataFusion table for SQL, with filters on sort keys pushed into the scan.
 * [feature] Reads scan the files of each Delta table in the order of their sort-key statistics, decoding them in parallel, and sort only tables whose rows are not stored in key order. Other Rust backends can do the same through `StoredTable::scan_ordered`.
 * [feature] Merge-mode overlaps rewrite the files the input's key range touches with the merged rows in key order, in one Delta write, so merged tables read without sorting. Tables with deletion vectors or without statistics on the primary sort key are still merged with a Delta merge.
+* [feature] `GammaFeatureLake.sort_tables` and `NativeLake.sort_tables` rewrite the index and the tables of features or targets whose rows are out of key order, such as tables merged by 0.2, so that reads need not sort them. Other Rust backends can support it through `StoredTable::rewrite_ordered`.
 * [feature] The `GAMMA_LAKE_THREADS` environment variable sets the core's parallelism.
 * [cleanup] Lakes written by 0.2.0 read unchanged, and the core writes parquet files with the same settings as the `deltalake` writer.
 * [cleanup] `deltalake` is no longer a runtime dependency. `numpy` is a new one, and `pyarrow` 16 and `polars-io-tools` 0.2.6 are the minimum versions.

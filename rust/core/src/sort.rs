@@ -19,6 +19,7 @@ use datafusion::prelude::SessionContext;
 use futures::{StreamExt, TryStreamExt};
 
 use crate::error::Result;
+use crate::store::TableScan;
 
 /// The most runs of ordered rows that [`ordered_stream`] merges. Rows in more runs, as after a
 /// Z-order, are sorted.
@@ -79,6 +80,21 @@ pub(crate) async fn ordered_stream(
         schema,
         futures::stream::iter(batches),
     )))
+}
+
+/// Whether the rows of `scan` are in ascending order of its first `keys` columns, nulls
+/// first, as [`ordered_stream`] checks them, without keeping them. Rows with keys the row
+/// format cannot compare count as out of order.
+pub(crate) async fn in_key_order(mut scan: TableScan, keys: usize) -> Result<bool> {
+    let Some(mut order) = KeyOrder::new(&scan.schema, keys)? else {
+        return Ok(false);
+    };
+    while let Some(batch) = scan.stream.try_next().await? {
+        if !order.extend(&batch)?.is_empty() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether batches are in ascending order of their first `keys` columns, nulls first, as

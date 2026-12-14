@@ -54,8 +54,21 @@ each table, applying the predicate and the projection to the Parquet files.
 The default backend reads the files of the index and of each dense table in the order of their minimum, then maximum,
 primary sort key, then of the other sort keys for files with equal bounds, such as parts of one timestamp, split into
 ranges that are decoded in parallel and returned in that order. The core checks that the
-rows arrive in key order and sorts a table only when they do not, as when writes inside the table's range leave files
-whose ranges overlap. Under `memory_limit`, every table is sorted instead; see [Memory](#memory).
+rows arrive in key order and sorts a table only when they do not. Rows in up to 64 runs that are each in order are
+merged instead of sorted. Under `memory_limit`, every table is sorted instead; see [Memory](#memory).
+
+A table reads without sorting when each of its files holds its rows in key order and the files' key ranges do not
+overlap. Appends and merges leave tables that way, and so did the appends of gamma-lake 0.2. Tables are left out of
+order by:
+
+- merges written by gamma-lake 0.2, or by the fallback Delta merge for tables with deletion vectors or without
+  statistics on the primary sort key;
+- writes of new keys inside a table's range, such as new symbols for timestamps already stored;
+- files rewritten outside gamma-lake, for example by a Z-order, or by the `deltalake` writer given a table of several
+  chunks, whose batches it writes in any order.
+
+`sort_tables()` checks the index and every table of features or targets, and rewrites those out of order, each in one
+commit that changes no values, and returns their addresses.
 
 When `NativeLake` is opened with `validate=True`, a read also checks that the sort keys of every dense table it reads match
 the index row by row, and fails on the first mismatch.

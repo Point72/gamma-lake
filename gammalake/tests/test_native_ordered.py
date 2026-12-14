@@ -6,7 +6,10 @@ and every read must still match a sorted reference.
 """
 
 import datetime as dt
+import functools
 import json
+import os
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -147,6 +150,14 @@ def test_rearranged_tables_read_the_same(appended, layout, features, start, end)
     assert_reads_match(fs, ref, features, start, end)
 
 
+def assert_files_in_key_order(path: str) -> None:
+    """The table's files, read in the order of their key bounds, hold their rows in key order."""
+    files = [pl.read_parquet(uri, columns=KEYS) for uri in DeltaTable(path).file_uris()]
+    files.sort(key=lambda f: (f["timestamp"].min(), f["timestamp"].max(), f["symbol"].min(), f["symbol"].max()))
+    rows = pl.concat(files)
+    assert rows.equals(rows.sort(KEYS)), path
+
+
 def test_merges_write_their_files_in_key_order(appended):
     """A merge over part of the range and past its end leaves files that read in key order by their statistics."""
     fs, ref = appended
@@ -154,11 +165,32 @@ def test_merges_write_their_files_in_key_order(appended):
     fs.add_features(merged, overlap_mode="merge")
     ref = pl.concat([ref.filter(pl.col("timestamp") < merged["timestamp"].min()), merged]).sort(KEYS)
     for path in tables(fs):
-        files = [pl.read_parquet(uri, columns=KEYS) for uri in DeltaTable(path).file_uris()]
-        files.sort(key=lambda f: (f["timestamp"].min(), f["timestamp"].max()))
-        rows = pl.concat(files)
-        assert rows.equals(rows.sort(KEYS)), path
+        assert_files_in_key_order(path)
     assert_reads_match(fs, ref, ["f1", "f2"])
+
+
+def test_sort_tables_leaves_tables_in_key_order_alone(appended):
+    fs, _ = appended
+    assert fs.sort_tables() == []
+
+
+@pytest.mark.parametrize("locked", [False, True], ids=["unlocked", "locked"])
+@pytest.mark.parametrize("layout", [shuffled, z_order, interleaved, equal_primary_ranges], ids=lambda layout: layout.__name__)
+def test_sort_tables_rewrites_tables_out_of_order(appended, layout, locked):
+    fs, ref = appended
+    if locked:
+        fs = fs.model_copy(update={"lock": functools.partial(lambda guard, path: guard, threading.Lock())})
+    metadata = fs.feature_metadata_frame().collect().sort("feature_name")
+    fs.annotate(metadata.with_columns(comment=pl.Series(["one", "two"]), tags=pl.Series([["a"], ["b"]])))
+    described = fs.describe(fs.feature_metadata_frame())
+    for path in tables(fs):
+        layout(path)
+    assert sorted(fs.sort_tables()) == sorted(os.path.relpath(path, fs.base_path) for path in tables(fs))
+    for path in tables(fs):
+        assert_files_in_key_order(path)
+    assert fs.sort_tables() == []
+    assert_reads_match(fs, ref, ["f1", "f2"])
+    assert_frame_equal(fs.describe(fs.feature_metadata_frame()), described)
 
 
 @pytest.mark.parametrize("features, start, end", READS)

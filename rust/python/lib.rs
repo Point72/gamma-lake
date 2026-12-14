@@ -758,6 +758,12 @@ impl Lake {
         py.detach(|| self.inner.restore(at)).map_err(to_py)
     }
 
+    /// Rewrites the index and the feature tables whose rows are out of key order; returns
+    /// their addresses.
+    fn sort_tables(&self, py: Python<'_>) -> PyResult<Vec<String>> {
+        py.detach(|| self.inner.sort_tables()).map_err(to_py)
+    }
+
     /// Moves the latest versions of `features` into one new table; returns its address,
     /// or `None` when they already share one.
     fn consolidate(&self, py: Python<'_>, features: Vec<String>) -> PyResult<Option<String>> {

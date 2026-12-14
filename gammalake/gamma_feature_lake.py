@@ -492,6 +492,17 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
         self._native_lake().add_index_rows(df.select(self.sort_keys))
 
     @ensure_deltalake_is_initialized
+    def sort_tables(self) -> list[str]:
+        """Rewrite the tables whose rows are out of key order, so that reads need not sort them.
+
+        See :meth:`NativeLake.sort_tables`.
+
+        Returns:
+            The addresses of the tables rewritten.
+        """
+        return self._native_lake().sort_tables()
+
+    @ensure_deltalake_is_initialized
     def consolidate_feature_groups(self, features: list[str]) -> str | None:
         """Merge the current FeatureGroup tables for the given features into one table.
 

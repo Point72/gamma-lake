@@ -37,6 +37,7 @@ passed to the constructor, assigned or passed to `model_copy(update=...)`; readi
 | `add_as_of_features(df, params)`                         | `params` are checked as the feature is written, not when it is read; see [Errors](#errors)            |
 | `add_*` and `add_index_rows` with a Ray object reference | Pass a `polars.DataFrame`                                                                             |
 | `switch`, `wait` and `get`                               | Removed with Ray                                                                                      |
+| Tables merged with `overlap_mode="merge"`                | Read with a sort until `sort_tables()` rewrites them in key order; see [Native Engine](Native-Engine) |
 
 ## Modules and functions
 

@@ -16,6 +16,7 @@ use base64::Engine;
 use deltalake::arrow::array::{ArrayRef, RecordBatch};
 use deltalake::arrow::compute::{cast, concat_batches, lexsort_to_indices, SortColumn};
 use deltalake::arrow::datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit};
+use deltalake::datafusion::catalog::streaming::StreamingTable;
 use deltalake::datafusion::catalog::Session;
 use deltalake::datafusion::common::runtime::SpawnedTask;
 use deltalake::datafusion::common::tree_node::{Transformed, TreeNode};
@@ -29,7 +30,11 @@ use deltalake::datafusion::execution::TaskContext;
 use deltalake::datafusion::functions::expr_fn::coalesce;
 use deltalake::datafusion::logical_expr::{cast as cast_expr, lit, when, Expr};
 use deltalake::datafusion::physical_optimizer::pruning::PruningStatistics;
-use deltalake::datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties};
+use deltalake::datafusion::physical_plan::stream::RecordBatchStreamAdapter;
+use deltalake::datafusion::physical_plan::streaming::PartitionStream;
+use deltalake::datafusion::physical_plan::{
+    execute_stream, ExecutionPlan, ExecutionPlanProperties, SendableRecordBatchStream,
+};
 use deltalake::datafusion::prelude::{DataFrame, SessionContext};
 use deltalake::delta_datafusion::{DeltaColumn, DeltaSessionContext};
 use deltalake::kernel::transaction::{CommitBuilder, CommitProperties, TransactionError};
@@ -1055,6 +1060,31 @@ fn in_key_order(
     Ok(rewritten.then_some(plan))
 }
 
+/// The rows of `plan`, a plan of one partition, in the order it returns them, as one
+/// partition of a [`StreamingTable`] that planners cannot reorder.
+#[derive(Debug)]
+struct InOrder {
+    schema: SchemaRef,
+    task: Arc<TaskContext>,
+    plan: Arc<dyn ExecutionPlan>,
+}
+
+impl PartitionStream for InOrder {
+    fn schema(&self) -> &SchemaRef {
+        &self.schema
+    }
+
+    fn execute(&self, _ctx: Arc<TaskContext>) -> SendableRecordBatchStream {
+        match execute_stream(Arc::clone(&self.plan), Arc::clone(&self.task)) {
+            Ok(stream) => stream,
+            Err(e) => Box::pin(RecordBatchStreamAdapter::new(
+                self.schema.clone(),
+                futures::stream::once(async { Err(e) }),
+            )),
+        }
+    }
+}
+
 /// The batches of `plan`'s partitions in partition order. The partitions run concurrently,
 /// each collecting its batches until its turn.
 fn partitions_in_order(plan: Arc<dyn ExecutionPlan>, task: Arc<TaskContext>) -> TableStream {
@@ -1145,6 +1175,39 @@ impl StoredTable for DeltaStored {
             schema,
             stream: partitions_in_order(plan, task),
         })
+    }
+
+    /// Overwrites the table with its rows sorted by `order` in one commit. The rows stream
+    /// from the scan through a sort into the writer, and the table keeps its schema and
+    /// properties.
+    async fn rewrite_ordered(self: Box<Self>, order: &[String]) -> Result<bool> {
+        let ctx = delta_context(&[])?;
+        let sorted = ctx.read_table(self.table.table_provider().await?)?.sort(
+            order
+                .iter()
+                .map(|k| Expr::Column(Column::new_unqualified(k)).sort(true, true))
+                .collect(),
+        )?;
+        let rows = InOrder {
+            schema: sorted.schema().inner().clone(),
+            task: Arc::new(sorted.task_ctx()),
+            plan: sorted.create_physical_plan().await?,
+        };
+        // Planned as a sort, the rows would reach the writer unsorted: a sort under a write
+        // that does not require an order is dropped.
+        let rows = StreamingTable::try_new(rows.schema.clone(), vec![Arc::new(rows)])?;
+        let committing = self.committing();
+        self.table
+            .write(vec![])
+            .with_input_plan(ctx.read_table(Arc::new(rows))?.into_unoptimized_plan())
+            .with_save_mode(SaveMode::Overwrite)
+            .with_session_state(delta_session()?)
+            .with_writer_properties(self.properties)
+            .with_target_file_size(NonZeroU64::new(self.target_file_size))
+            .with_commit_properties(committing)
+            .await
+            .map_err(|e| commit_err(&self.name, e))?;
+        Ok(true)
     }
 
     async fn append(self: Box<Self>, batch: RecordBatch) -> Result<()> {
@@ -1824,6 +1887,48 @@ mod tests {
                 assert!(sorted, "{name}: {} rows out of key order", rows.num_rows());
                 assert_eq!(rows.num_rows(), 2400 * symbols.len(), "{name}");
             }
+        });
+    }
+
+    #[test]
+    fn rewrites_hold_their_rows_in_order() {
+        use deltalake::arrow::array::Int64Array;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = DeltaStore::new(dir.path().to_str().unwrap(), DeltaOptions::default()).unwrap();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("k", DataType::Int64, true),
+            Field::new("v", DataType::Int64, true),
+        ]));
+        let n = 300_000;
+        // Keys in a scrambled order: a multiple of a number coprime to `n`, modulo `n`.
+        let keys = Int64Array::from_iter_values((0..n).map(|i| i * 7919 % n));
+        let batch =
+            RecordBatch::try_new(schema.clone(), vec![Arc::new(keys.clone()), Arc::new(keys)])
+                .unwrap();
+        let order = ["k".to_string()];
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            store
+                .create("t", batch, &CreateOptions::default())
+                .await
+                .unwrap();
+            let table = store.open("t").await.unwrap().unwrap();
+            assert!(table.rewrite_ordered(&order).await.unwrap());
+            let stored = stored(&store, "t").await;
+            let scan = stored
+                .scan_ordered(None, &Dnf::default(), 8192, &order)
+                .await
+                .unwrap();
+            let batches: Vec<RecordBatch> = scan.stream.try_collect().await.unwrap();
+            let keys: Vec<i64> = batches
+                .iter()
+                .flat_map(|b| {
+                    let k = b.column(0).as_any().downcast_ref::<Int64Array>().unwrap();
+                    k.values().to_vec()
+                })
+                .collect();
+            assert_eq!(keys, (0..n).collect::<Vec<_>>());
         });
     }
 
