@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use arrow::array::RecordBatch;
 use arrow::compute::SortOptions;
-use arrow::datatypes::Schema;
+use arrow::datatypes::{Schema, SchemaRef};
 use arrow::row::{OwnedRow, RowConverter, SortField};
+use datafusion::common::Column;
 use datafusion::dataframe::DataFrame;
 use datafusion::datasource::MemTable;
 use datafusion::execution::memory_pool::FairSpillPool;
@@ -19,12 +20,17 @@ use futures::{StreamExt, TryStreamExt};
 
 use crate::error::Result;
 
+/// The most runs of ordered rows that [`ordered_stream`] merges. Rows in more runs, as after a
+/// Z-order, are sorted.
+const MERGED_RUNS: usize = 64;
+
 /// [`sorted_stream`] for a `frame` whose rows may already be in order, as scans through
 /// [`StoredTable::scan_ordered`](crate::store::StoredTable::scan_ordered) usually return them.
 ///
 /// The rows are collected in the order the frame returns them, and sorted only when they are
-/// out of order, so ordered rows are neither sorted nor copied. With a `budget`, the rows are
-/// sorted by [`sorted_stream`] without collecting them first.
+/// out of order, so ordered rows are neither sorted nor copied. Rows in up to [`MERGED_RUNS`]
+/// runs that are each in order, as when a few files' key ranges overlap, are merged instead.
+/// With a `budget`, the rows are sorted by [`sorted_stream`] without collecting them first.
 pub(crate) async fn ordered_stream(
     frame: DataFrame,
     keys: usize,
@@ -43,15 +49,25 @@ pub(crate) async fn ordered_stream(
     let schema = stream.schema();
     let mut order = KeyOrder::new(&schema, keys)?;
     let mut batches = vec![];
+    // The batch and row at which each run but the first starts.
+    let mut starts = vec![];
     while let Some(batch) = stream.try_next().await? {
-        if !order.as_mut().map_or(Ok(true), |o| o.extend(&batch))? {
-            order = None;
+        if let Some(o) = order.as_mut() {
+            let rows = o.extend(&batch)?;
+            starts.extend(rows.into_iter().map(|row| (batches.len(), row)));
+            if starts.len() >= MERGED_RUNS {
+                order = None;
+            }
         }
         batches.push(batch);
     }
-    if order.is_none() {
-        let table = MemTable::try_new(schema, vec![batches])?;
-        let frame = SessionContext::new_with_state(state).read_table(Arc::new(table))?;
+    if order.is_none() || !starts.is_empty() {
+        let runs = match order {
+            None => vec![batches],
+            Some(_) => runs(batches, &starts),
+        };
+        let frame = SessionContext::new_with_state(state)
+            .read_table(Arc::new(ordered_table(schema, keys, runs)?))?;
         return sorted_stream(frame, keys, keep_keys, None).await;
     }
     let columns: Vec<usize> = (if keep_keys { 0 } else { keys }..schema.fields().len()).collect();
@@ -92,22 +108,66 @@ impl KeyOrder {
         }))
     }
 
-    /// Whether `batch` is in order and continues the order of the batches before it.
-    fn extend(&mut self, batch: &RecordBatch) -> Result<bool> {
+    /// The rows of `batch` that are before the row preceding them, in this batch or the
+    /// batches before it. Each starts a new run of rows in order.
+    fn extend(&mut self, batch: &RecordBatch) -> Result<Vec<usize>> {
         if batch.num_rows() == 0 {
-            return Ok(true);
+            return Ok(vec![]);
         }
         let rows = self
             .converter
             .convert_columns(&batch.columns()[..self.keys])?;
-        let ordered = self
+        let first = self
             .last
             .as_ref()
-            .is_none_or(|last| last.row() <= rows.row(0))
-            && (1..rows.num_rows()).all(|i| rows.row(i - 1) <= rows.row(i));
+            .is_some_and(|last| last.row() > rows.row(0));
+        let starts = first
+            .then_some(0)
+            .into_iter()
+            .chain((1..rows.num_rows()).filter(|&i| rows.row(i - 1) > rows.row(i)))
+            .collect();
         self.last = Some(rows.row(rows.num_rows() - 1).owned());
-        Ok(ordered)
+        Ok(starts)
     }
+}
+
+/// `batches` split into runs at `starts`, the batch and row at which each run but the first
+/// starts, in order. The runs slice the batches without copying them.
+fn runs(batches: Vec<RecordBatch>, starts: &[(usize, usize)]) -> Vec<Vec<RecordBatch>> {
+    let mut runs = vec![vec![]];
+    let mut starts = starts.iter().peekable();
+    for (index, batch) in batches.into_iter().enumerate() {
+        let mut offset = 0;
+        while let Some(&(_, row)) = starts.next_if(|(b, _)| *b == index) {
+            if row > offset {
+                runs.last_mut()
+                    .unwrap()
+                    .push(batch.slice(offset, row - offset));
+            }
+            runs.push(vec![]);
+            offset = row;
+        }
+        let rest = batch.num_rows() - offset;
+        runs.last_mut().unwrap().push(batch.slice(offset, rest));
+    }
+    runs
+}
+
+/// A table of one partition per element of `runs`. With several, each partition is declared
+/// to be in order of the first `keys` columns, as [`KeyOrder`] checked, so that DataFusion
+/// merges the partitions instead of sorting their rows.
+fn ordered_table(schema: SchemaRef, keys: usize, runs: Vec<Vec<RecordBatch>>) -> Result<MemTable> {
+    let order = (runs.len() > 1).then(|| {
+        schema.fields()[..keys]
+            .iter()
+            .map(|f| Expr::Column(Column::new_unqualified(f.name())).sort(true, true))
+            .collect()
+    });
+    let table = MemTable::try_new(schema, runs)?;
+    Ok(match order {
+        Some(order) => table.with_sort_order(vec![order]),
+        None => table,
+    })
 }
 
 /// `frame` sorted by its first `keys` columns (ascending, nulls first), without the key
@@ -317,5 +377,82 @@ mod tests {
         for (input, expected) in cases {
             assert_eq!(values(&ordered(input)), expected);
         }
+    }
+
+    #[test]
+    fn runs_split_batches_where_the_order_breaks() {
+        let input = [
+            vec![Some(1), Some(4), Some(2)],
+            vec![Some(1)],
+            vec![Some(5), Some(6)],
+        ];
+        let batches: Vec<RecordBatch> = input
+            .iter()
+            .map(|values| {
+                let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int64, true)]));
+                RecordBatch::try_new(schema, vec![Arc::new(Int64Array::from(values.clone()))])
+                    .unwrap()
+            })
+            .collect();
+        let mut order = KeyOrder::new(&batches[0].schema(), 1).unwrap().unwrap();
+        let starts: Vec<_> = batches
+            .iter()
+            .enumerate()
+            .flat_map(|(i, b)| order.extend(b).unwrap().into_iter().map(move |r| (i, r)))
+            .collect();
+        assert_eq!(starts, [(0, 2), (1, 0)]);
+        let runs: Vec<_> = runs(batches, &starts).iter().map(|r| values(r)).collect();
+        assert_eq!(
+            runs,
+            [
+                vec![Some(1), Some(4)],
+                vec![Some(2)],
+                vec![Some(1), Some(5), Some(6)]
+            ]
+        );
+    }
+
+    #[test]
+    fn a_few_runs_are_merged_without_sorting() {
+        let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int64, true)]));
+        let run = |values: Vec<i64>| {
+            vec![
+                RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(values))])
+                    .unwrap(),
+            ]
+        };
+        let table = ordered_table(schema.clone(), 1, vec![run(vec![1, 4]), run(vec![2, 3])]);
+        let frame = SessionContext::new()
+            .read_table(Arc::new(table.unwrap()))
+            .unwrap()
+            .sort(vec![
+                Expr::Column(Column::new_unqualified("k")).sort(true, true)
+            ])
+            .unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let plan = runtime.block_on(frame.create_physical_plan()).unwrap();
+        let text = datafusion::physical_plan::displayable(plan.as_ref())
+            .indent(true)
+            .to_string();
+        assert!(text.contains("SortPreservingMergeExec"), "{text}");
+        assert!(!text.contains("SortExec"), "{text}");
+
+        let merged = ordered(vec![
+            vec![Some(1), Some(4), Some(7)],
+            vec![Some(2), Some(5), Some(8)],
+            vec![None, Some(3), Some(6)],
+        ]);
+        let expected: Vec<_> = std::iter::once(None).chain((1..=8).map(Some)).collect();
+        assert_eq!(values(&merged), expected);
+    }
+
+    #[test]
+    fn many_runs_are_sorted() {
+        let input = (0..2 * MERGED_RUNS as i64)
+            .rev()
+            .map(|k| vec![Some(k)])
+            .collect();
+        let expected: Vec<_> = (0..2 * MERGED_RUNS as i64).map(Some).collect();
+        assert_eq!(values(&ordered(input)), expected);
     }
 }
