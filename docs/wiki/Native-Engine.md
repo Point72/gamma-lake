@@ -52,7 +52,8 @@ sort keys, since those are the only columns shared by the index and every featur
 each table, applying the predicate and the projection to the Parquet files.
 
 The default backend reads the files of the index and of each dense table in the order of their minimum, then maximum,
-primary sort key, split into ranges that are decoded in parallel and returned in that order. The core checks that the
+primary sort key, then of the other sort keys for files with equal bounds, such as parts of one timestamp, split into
+ranges that are decoded in parallel and returned in that order. The core checks that the
 rows arrive in key order and sorts a table only when they do not, as when writes inside the table's range leave files
 whose ranges overlap. Under `memory_limit`, every table is sorted instead; see [Memory](#memory).
 

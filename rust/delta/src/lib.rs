@@ -775,9 +775,11 @@ impl DeltaStored {
     }
 
     /// The rank of each file of this version, by its path, in ascending order of the file's
-    /// minimum and then maximum value of column `key`. `None` when a file has no statistics
-    /// on `key`, or has a deletion vector, which delta-rs reads in a single partition.
-    fn ranks(&self, key: &str) -> Result<Option<HashMap<StorePath, usize>>> {
+    /// minimum and then maximum value of the first column of `order`, then of each other
+    /// column of `order` that every file has statistics on. `None` when a file has no
+    /// statistics on the first column, or has a deletion vector, which delta-rs reads in a
+    /// single partition.
+    fn ranks(&self, order: &[String]) -> Result<Option<HashMap<StorePath, usize>>> {
         let snapshot = self.table.snapshot().map_err(delta_err)?;
         let files = snapshot.log_data();
         if files
@@ -786,17 +788,24 @@ impl DeltaStored {
         {
             return Ok(None);
         }
-        let key = Column::from_name(key);
-        let (Some(min), Some(max)) = (files.min_values(&key), files.max_values(&key)) else {
+        let bounds = |key: &String| {
+            let key = Column::from_name(key);
+            let (min, max) = (files.min_values(&key)?, files.max_values(&key)?);
+            (min.null_count() == 0 && max.null_count() == 0).then_some([min, max])
+        };
+        let Some(first) = order.first().and_then(bounds) else {
             return Ok(None);
         };
-        if min.null_count() > 0 || max.null_count() > 0 {
-            return Ok(None);
-        }
-        let bounds = [min, max].map(|values| SortColumn {
-            values,
-            options: None,
-        });
+        // Files with equal bounds on the first key, such as parts of one timestamp, are
+        // ranked by the bounds of the other keys that every file has statistics on.
+        let bounds: Vec<SortColumn> = std::iter::once(first)
+            .chain(order[1..].iter().filter_map(bounds))
+            .flatten()
+            .map(|values| SortColumn {
+                values,
+                options: None,
+            })
+            .collect();
         let Ok(order) = lexsort_to_indices(&bounds, None) else {
             return Ok(None);
         };
@@ -1102,8 +1111,9 @@ impl StoredTable for DeltaStored {
         })
     }
 
-    /// Reads the table's files in ascending order of their statistics on the first `order`
-    /// column, in partitions that are contiguous in that order and read concurrently. Rows
+    /// Reads the table's files in ascending order of their statistics on the `order` columns,
+    /// as [`DeltaStored::ranks`] ranks them, in partitions that are contiguous in that order
+    /// and read concurrently. Rows
     /// come out in order when each file holds its rows in order and the files' key ranges do
     /// not overlap, as appends of rows in key order leave them. Tables with deletion vectors,
     /// or files without statistics on that column, are scanned as [`StoredTable::scan`] does.
@@ -1114,12 +1124,7 @@ impl StoredTable for DeltaStored {
         batch_size: usize,
         order: &[String],
     ) -> Result<TableScan> {
-        let Some(ranks) = order
-            .first()
-            .map(|key| self.ranks(key))
-            .transpose()?
-            .flatten()
-        else {
+        let Some(ranks) = self.ranks(order)? else {
             return self.scan(columns, dnf, batch_size).await;
         };
         let (frame, schema) = scan_frame(
@@ -1789,7 +1794,7 @@ mod tests {
         runtime.block_on(async {
             for name in &tables {
                 let stored = stored(&store, name).await;
-                let ranks = stored.ranks("ts").unwrap().expect("files are ranked");
+                let ranks = stored.ranks(&keys).unwrap().expect("files are ranked");
                 let (frame, _) = scan_frame(
                     stored.table.table_provider().await.unwrap(),
                     stored.schema(),
@@ -1823,6 +1828,52 @@ mod tests {
     }
 
     #[test]
+    fn files_with_equal_first_keys_are_ranked_by_the_other_keys() {
+        use deltalake::arrow::array::{Int64Array, StringArray};
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = DeltaStore::new(dir.path().to_str().unwrap(), DeltaOptions::default()).unwrap();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("k", DataType::Int64, true),
+            Field::new("s", DataType::Utf8, true),
+        ]));
+        // Rows of one `k`, split by `s` into two files committed in either order.
+        let batch = |symbols: std::ops::Range<usize>| {
+            let s = StringArray::from_iter_values(symbols.clone().map(|i| format!("s{i:03}")));
+            let k = Int64Array::from(vec![7; symbols.len()]);
+            RecordBatch::try_new(schema.clone(), vec![Arc::new(k), Arc::new(s)]).unwrap()
+        };
+        let order = ["k".to_string(), "s".to_string()];
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            for (name, first, second) in [("high", 500..1000, 0..500), ("low", 0..500, 500..1000)] {
+                store
+                    .create(name, batch(first), &CreateOptions::default())
+                    .await
+                    .unwrap();
+                let table = store.open(name).await.unwrap().unwrap();
+                table.append(batch(second)).await.unwrap();
+                let stored = stored(&store, name).await;
+                let scan = stored
+                    .scan_ordered(None, &Dnf::default(), 128, &order)
+                    .await
+                    .unwrap();
+                let batches: Vec<RecordBatch> = scan.stream.try_collect().await.unwrap();
+                let symbols: Vec<String> = batches
+                    .iter()
+                    .flat_map(|b| {
+                        let s = cast(b.column(1), &DataType::Utf8).unwrap();
+                        let s = s.as_any().downcast_ref::<StringArray>().unwrap();
+                        s.iter().map(|v| v.unwrap().to_string()).collect::<Vec<_>>()
+                    })
+                    .collect();
+                let expected: Vec<String> = (0..1000).map(|i| format!("s{i:03}")).collect();
+                assert_eq!(symbols, expected, "{name} first");
+            }
+        });
+    }
+
+    #[test]
     fn files_are_ranked_only_by_columns_with_statistics() {
         use deltalake::arrow::array::Int64Array;
 
@@ -1844,8 +1895,8 @@ mod tests {
             let table = store.open("t").await.unwrap().unwrap();
             table.append(batch(1)).await.unwrap();
             let stored = stored(&store, "t").await;
-            assert!(stored.ranks("k").unwrap().is_none());
-            let ranks = stored.ranks("v").unwrap().unwrap();
+            assert!(stored.ranks(&["k".into()]).unwrap().is_none());
+            let ranks = stored.ranks(&["v".into()]).unwrap().unwrap();
             assert_eq!(
                 ranks.values().copied().collect::<HashSet<_>>(),
                 HashSet::from([0, 1])
