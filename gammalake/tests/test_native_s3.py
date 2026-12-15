@@ -3,13 +3,15 @@
 import json
 import os
 
+import polars as pl
 import pyarrow as pa
 import pytest
+from deltalake import DeltaTable, write_deltalake
 from polars.testing import assert_frame_equal
 
-from gammalake import DeltaOptions, GammaFeatureLake
+from gammalake import DeltaOptions, GammaFeatureLake, gammalake as native
 from gammalake.native import NativeLake
-from gammalake.tests._model import frame, keys
+from gammalake.tests._model import KEYS, frame, keys
 
 moto_server = pytest.importorskip("moto.server")
 moto_auth = pytest.importorskip("moto.core.authorization")
@@ -98,6 +100,24 @@ def test_a_wrong_key_is_refused_without_revealing_it(s3):
             delta_options=options(endpoint, key_id, bogus),
         )
     assert bogus not in str(error.value)
+
+
+def test_tables_on_s3_are_scanned_in_the_order_of_their_files_statistics(s3):
+    """Sorted files committed in reverse read without a sort, so the scanned files' S3 paths match their ranks."""
+    base_path, delta_options = f"s3://{BUCKET}/lakes/ordered", options(*s3)
+    lake = GammaFeatureLake(base_path=base_path, delta_options=delta_options).initialize()
+    rows = frame(keys(range(1, 21), "abc"), f=1)
+    lake.add_features(rows, owner="me")
+    storage = {**delta_options.storage_options, "AWS_S3_ALLOW_UNSAFE_RENAME": "true"}
+    addr = lake.feature_metadata_frame().collect()["table_addr"].item()
+    for path in (lake.index, lake.get_path(addr)):
+        stored = pl.from_arrow(DeltaTable(path, storage_options=storage).to_pyarrow_table()).sort(KEYS)
+        pieces = [stored.slice(i, 15) for i in range(0, stored.height, 15)][::-1]
+        for i, piece in enumerate(pieces):
+            write_deltalake(path, piece.rechunk().to_arrow(), mode="append" if i else "overwrite", storage_options=storage)
+    before = native._ordered_scan_fallbacks(), native._sorted_scans()
+    assert_frame_equal(lake.read(["f"]).select(rows.columns), rows)
+    assert (native._ordered_scan_fallbacks(), native._sorted_scans()) == before
 
 
 def test_writers_holding_stale_handles_keep_each_others_commits(s3):

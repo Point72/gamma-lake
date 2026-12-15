@@ -383,7 +383,8 @@ impl Lake {
     /// overlap or whose rows are out of order.
     ///
     /// Each table is checked by scanning its keys and rewritten in one commit that changes no
-    /// values. Like [`Lake::restore`], this is not atomic across tables: a failure after the
+    /// values; under [`LakeOptions::memory_limit`](crate::LakeOptions::memory_limit), its sort
+    /// spills beyond that limit. Like [`Lake::restore`], this is not atomic across tables: a failure after the
     /// first table was rewritten is an [`Error::Write`]. Stores whose tables
     /// [`StoredTable::rewrite_ordered`] does not rewrite are left as they are.
     pub fn sort_tables(&self) -> Result<Vec<String>> {
@@ -407,7 +408,7 @@ impl Lake {
                     if in_key_order(scan, keys.len()).await? {
                         return Ok(false);
                     }
-                    table.rewrite_ordered(keys).await
+                    table.rewrite_ordered(keys, self.options.memory_limit).await
                 };
                 match sort.await {
                     Ok(true) => rewritten.push(addr.to_string()),

@@ -856,9 +856,10 @@ class NativeLake:
         them, and returns the addresses of the tables rewritten.
 
         The index and every table of features or targets are checked by scanning their keys.
-        A table out of order, after a Delta merge, a write inside its range or files written
-        outside the lake, is rewritten in one commit that changes no values. This is not atomic
-        across tables: :class:`PartialWriteError` means some tables were rewritten.
+        A table out of order, after a merge by gamma-lake 0.2, a write inside its range or files
+        written outside the lake, is rewritten in one commit that changes no values. With
+        ``memory_limit``, each sort spills beyond the limit. This is not atomic across tables:
+        :class:`PartialWriteError` means some tables were rewritten.
         """
         return self._lake.sort_tables()
 

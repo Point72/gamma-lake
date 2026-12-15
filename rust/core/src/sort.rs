@@ -1,5 +1,6 @@
 //! Sorting read inputs with DataFusion.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use arrow::array::RecordBatch;
@@ -24,6 +25,16 @@ use crate::store::TableScan;
 /// The most runs of ordered rows that [`ordered_stream`] merges. Rows in more runs, as after a
 /// Z-order, are sorted.
 const MERGED_RUNS: usize = 64;
+
+static SORTED: AtomicUsize = AtomicUsize::new(0);
+
+/// Number of scans [`ordered_stream`] has sorted or merged in this process because their rows
+/// arrived out of key order, so that tests can tell reads that took the fast path from reads
+/// that lost it.
+#[doc(hidden)]
+pub fn sorted_scans() -> usize {
+    SORTED.load(Ordering::Relaxed)
+}
 
 /// [`sorted_stream`] for a `frame` whose rows may already be in order, as scans through
 /// [`StoredTable::scan_ordered`](crate::store::StoredTable::scan_ordered) usually return them.
@@ -63,6 +74,7 @@ pub(crate) async fn ordered_stream(
         batches.push(batch);
     }
     if order.is_none() || !starts.is_empty() {
+        SORTED.fetch_add(1, Ordering::Relaxed);
         let runs = match order {
             None => vec![batches],
             Some(_) => runs(batches, &starts),

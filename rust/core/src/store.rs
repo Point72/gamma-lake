@@ -109,10 +109,15 @@ pub trait StoredTable: Send + Sync {
 
     /// Rewrites the table's rows in ascending order of the `order` columns, nulls first, in one
     /// commit, so that [`StoredTable::scan_ordered`] returns them in order without sorting.
+    /// With a `budget`, sorting them uses about that many bytes of memory, spilling beyond it.
     /// Returns whether the store rewrote them. This default rewrites nothing, for stores whose
     /// scans gain nothing from it.
-    async fn rewrite_ordered(self: Box<Self>, order: &[String]) -> Result<bool> {
-        let _ = order;
+    async fn rewrite_ordered(
+        self: Box<Self>,
+        order: &[String],
+        budget: Option<usize>,
+    ) -> Result<bool> {
+        let _ = (order, budget);
         Ok(false)
     }
 

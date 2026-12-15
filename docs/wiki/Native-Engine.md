@@ -132,7 +132,10 @@ cores, use CPU affinity (`taskset`) as well. Polars has its own pool, set with `
 By default a read decodes the tables it reads into memory, up to 16 at once, and sorts those stored out of key order, so
 its peak memory is about the size of the data it reads, and more for the tables it sorts. A write holds in memory its
 input, the index rows up to the input's largest primary key and the metadata tables; a copy-mode overlap also holds
-every row of the table it rewrites. The 0.2 engine did the same, and `memory_limit` does not apply to writes.
+every row of the table it rewrites, and a merge-mode overlap the rows of the files its key range touches while it joins
+and sorts them, streaming them into the files it writes. The 0.2 engine did the same, and `memory_limit` does not
+apply to writes. `sort_tables()` streams each table it rewrites through a sort, which under `memory_limit` spills
+beyond the limit.
 
 The `memory_limit` option (`NativeLake(memory_limit=...)`, `GammaFeatureLake(memory_limit=...)`,
 `LakeOptions::memory_limit` in Rust) bounds the memory a read uses for sorting. The

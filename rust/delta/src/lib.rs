@@ -8,13 +8,14 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use deltalake::arrow::array::{ArrayRef, RecordBatch};
-use deltalake::arrow::compute::{cast, concat_batches, lexsort_to_indices, SortColumn};
+use deltalake::arrow::compute::{cast, lexsort_to_indices, SortColumn};
 use deltalake::arrow::datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit};
 use deltalake::datafusion::catalog::streaming::StreamingTable;
 use deltalake::datafusion::catalog::Session;
@@ -26,9 +27,11 @@ use deltalake::datafusion::datasource::physical_plan::{
 };
 use deltalake::datafusion::datasource::source::DataSourceExec;
 use deltalake::datafusion::error::DataFusionError;
+use deltalake::datafusion::execution::memory_pool::FairSpillPool;
+use deltalake::datafusion::execution::runtime_env::RuntimeEnvBuilder;
 use deltalake::datafusion::execution::TaskContext;
 use deltalake::datafusion::functions::expr_fn::coalesce;
-use deltalake::datafusion::logical_expr::{cast as cast_expr, lit, when, Expr};
+use deltalake::datafusion::logical_expr::{cast as cast_expr, lit, when, Expr, LogicalPlan};
 use deltalake::datafusion::physical_optimizer::pruning::PruningStatistics;
 use deltalake::datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use deltalake::datafusion::physical_plan::streaming::PartitionStream;
@@ -294,6 +297,17 @@ async fn earliest_commit(store: &dyn deltalake::ObjectStore) -> Result<u64> {
 
 /// Default Parquet file size target of [`DeltaStore`], in bytes.
 pub const DEFAULT_TARGET_FILE_SIZE: u64 = 128 * 1024 * 1024;
+
+static FALLBACKS: AtomicUsize = AtomicUsize::new(0);
+
+/// Number of [`StoredTable::scan_ordered`] calls in this process that scanned as
+/// [`StoredTable::scan`] does, without reading files in key order: for a table with deletion
+/// vectors or files without statistics on the first key, or a scan whose files the ranks do not
+/// name, as when delta-rs names scanned files differently. For tests of ordered scans.
+#[doc(hidden)]
+pub fn ordered_scan_fallbacks() -> usize {
+    FALLBACKS.load(AtomicOrdering::Relaxed)
+}
 
 /// Delta tables under a local directory or an object store URL.
 ///
@@ -966,32 +980,11 @@ impl DeltaStored {
             .join_on(ctx.read_batch(source)?.alias("source")?, JoinType::Full, on)?
             .select(columns)?
             .sort(keys.iter().map(|k| plain(k).sort(true, true)).collect())?;
-        // Expressions may return view types; the rows are written with the scanned types.
-        let schema = Arc::new(Schema::new(
-            schema
-                .fields()
-                .iter()
-                .map(|f| f.as_ref().clone().with_nullable(true))
-                .collect::<Vec<_>>(),
-        ));
-        let batches = merged
-            .collect()
-            .await?
-            .into_iter()
-            .map(|batch| {
-                let columns = batch
-                    .columns()
-                    .iter()
-                    .zip(schema.fields())
-                    .map(|(c, f)| cast(c, f.data_type()))
-                    .collect::<std::result::Result<_, _>>()?;
-                Ok(RecordBatch::try_new(schema.clone(), columns)?)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let batch = concat_batches(&schema, &batches)?;
+        let rows = in_order(&ctx, merged, &schema, None).await?;
         let committing = self.committing();
         self.table
-            .write(vec![batch])
+            .write(vec![])
+            .with_input_plan(rows)
             .with_save_mode(SaveMode::Overwrite)
             .with_replace_where(in_range)
             .with_session_state(delta_session()?)
@@ -1060,8 +1053,42 @@ fn in_key_order(
     Ok(rewritten.then_some(plan))
 }
 
-/// The rows of `plan`, a plan of one partition, in the order it returns them, as one
-/// partition of a [`StreamingTable`] that planners cannot reorder.
+/// A plan for a writer that returns the rows of `frame`, sorted into one partition, in that
+/// order, with the types and nullable fields of `schema`. Planned as a sort, the rows would
+/// reach the writer in their old order: a sort under a write that requires no order is
+/// dropped. With a `budget`, the sort spills to disk beyond that many bytes.
+async fn in_order(
+    ctx: &SessionContext,
+    frame: DataFrame,
+    schema: &Schema,
+    budget: Option<usize>,
+) -> Result<LogicalPlan> {
+    let fields = schema
+        .fields()
+        .iter()
+        .map(|f| f.as_ref().clone().with_nullable(true));
+    let schema = Arc::new(Schema::new(fields.collect::<Vec<_>>()));
+    let mut task = frame.task_ctx();
+    if let Some(budget) = budget {
+        let mut config = task.session_config().clone();
+        config.options_mut().execution.sort_spill_reservation_bytes = (budget / 8).min(10 << 20);
+        let runtime = RuntimeEnvBuilder::from_runtime_env(&task.runtime_env())
+            .with_memory_pool(Arc::new(FairSpillPool::new(budget)))
+            .build_arc()?;
+        task = task.with_session_config(config).with_runtime(runtime);
+    }
+    let rows = InOrder {
+        schema: schema.clone(),
+        task: Arc::new(task),
+        plan: frame.create_physical_plan().await?,
+    };
+    let rows = StreamingTable::try_new(schema, vec![Arc::new(rows)])?;
+    Ok(ctx.read_table(Arc::new(rows))?.into_unoptimized_plan())
+}
+
+/// The rows of `plan`, a plan of one partition, in the order it returns them, cast to the
+/// types of `schema`, as one partition of a [`StreamingTable`]. Expressions may return view
+/// types where `schema` has plain ones.
 #[derive(Debug)]
 struct InOrder {
     schema: SchemaRef,
@@ -1075,13 +1102,28 @@ impl PartitionStream for InOrder {
     }
 
     fn execute(&self, _ctx: Arc<TaskContext>) -> SendableRecordBatchStream {
-        match execute_stream(Arc::clone(&self.plan), Arc::clone(&self.task)) {
+        let schema = self.schema.clone();
+        let stream = match execute_stream(Arc::clone(&self.plan), Arc::clone(&self.task)) {
             Ok(stream) => stream,
-            Err(e) => Box::pin(RecordBatchStreamAdapter::new(
-                self.schema.clone(),
-                futures::stream::once(async { Err(e) }),
-            )),
-        }
+            Err(e) => {
+                return Box::pin(RecordBatchStreamAdapter::new(
+                    schema,
+                    futures::stream::once(async { Err(e) }),
+                ))
+            }
+        };
+        let cast_to = schema.clone();
+        let batches = stream.map(move |batch| {
+            let batch = batch?;
+            let columns = batch
+                .columns()
+                .iter()
+                .zip(cast_to.fields())
+                .map(|(c, f)| cast(c, f.data_type()))
+                .collect::<std::result::Result<_, _>>()?;
+            Ok(RecordBatch::try_new(cast_to.clone(), columns)?)
+        });
+        Box::pin(RecordBatchStreamAdapter::new(schema, batches))
     }
 }
 
@@ -1155,6 +1197,7 @@ impl StoredTable for DeltaStored {
         order: &[String],
     ) -> Result<TableScan> {
         let Some(ranks) = self.ranks(order)? else {
+            FALLBACKS.fetch_add(1, AtomicOrdering::Relaxed);
             return self.scan(columns, dnf, batch_size).await;
         };
         let (frame, schema) = scan_frame(
@@ -1169,6 +1212,7 @@ impl StoredTable for DeltaStored {
         let task = Arc::new(frame.task_ctx());
         let plan = frame.create_physical_plan().await?;
         let Some(plan) = in_key_order(plan, &ranks)? else {
+            FALLBACKS.fetch_add(1, AtomicOrdering::Relaxed);
             return self.scan(columns, dnf, batch_size).await;
         };
         Ok(TableScan {
@@ -1179,27 +1223,41 @@ impl StoredTable for DeltaStored {
 
     /// Overwrites the table with its rows sorted by `order` in one commit. The rows stream
     /// from the scan through a sort into the writer, and the table keeps its schema and
-    /// properties.
-    async fn rewrite_ordered(self: Box<Self>, order: &[String]) -> Result<bool> {
-        let ctx = delta_context(&[])?;
-        let sorted = ctx.read_table(self.table.table_provider().await?)?.sort(
+    /// properties. With a `budget`, the sort spills to disk beyond that many bytes.
+    async fn rewrite_ordered(
+        self: Box<Self>,
+        order: &[String],
+        budget: Option<usize>,
+    ) -> Result<bool> {
+        // Under a budget the rows are sorted in one stream, in batches of an eighth of it at
+        // most, as reads under a memory limit sort.
+        let row_bytes: usize = self
+            .schema
+            .fields()
+            .iter()
+            .map(|f| f.data_type().primitive_width().unwrap_or(32))
+            .sum();
+        let overrides = budget.map_or_else(Vec::new, |budget| {
+            let batch = (budget / 8 / row_bytes.max(1)).clamp(1, 8192);
+            vec![
+                ("datafusion.execution.target_partitions", "1".to_string()),
+                ("datafusion.execution.batch_size", batch.to_string()),
+            ]
+        });
+        let ctx = delta_context(&overrides)?;
+        let target = ctx.read_table(self.table.table_provider().await?)?;
+        let schema = target.schema().inner().clone();
+        let sorted = target.sort(
             order
                 .iter()
                 .map(|k| Expr::Column(Column::new_unqualified(k)).sort(true, true))
                 .collect(),
         )?;
-        let rows = InOrder {
-            schema: sorted.schema().inner().clone(),
-            task: Arc::new(sorted.task_ctx()),
-            plan: sorted.create_physical_plan().await?,
-        };
-        // Planned as a sort, the rows would reach the writer unsorted: a sort under a write
-        // that does not require an order is dropped.
-        let rows = StreamingTable::try_new(rows.schema.clone(), vec![Arc::new(rows)])?;
+        let rows = in_order(&ctx, sorted, &schema, budget).await?;
         let committing = self.committing();
         self.table
             .write(vec![])
-            .with_input_plan(ctx.read_table(Arc::new(rows))?.into_unoptimized_plan())
+            .with_input_plan(rows)
             .with_save_mode(SaveMode::Overwrite)
             .with_session_state(delta_session()?)
             .with_writer_properties(self.properties)
@@ -1913,8 +1971,9 @@ mod tests {
                 .create("t", batch, &CreateOptions::default())
                 .await
                 .unwrap();
+            // A budget of a few batches makes the sort spill.
             let table = store.open("t").await.unwrap().unwrap();
-            assert!(table.rewrite_ordered(&order).await.unwrap());
+            assert!(table.rewrite_ordered(&order, Some(1 << 20)).await.unwrap());
             let stored = stored(&store, "t").await;
             let scan = stored
                 .scan_ordered(None, &Dnf::default(), 8192, &order)

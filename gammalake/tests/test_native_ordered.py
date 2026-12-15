@@ -18,7 +18,7 @@ import pytest
 from deltalake import DeltaTable, write_deltalake
 from polars.testing import assert_frame_equal
 
-from gammalake import GammaFeatureLake
+from gammalake import GammaFeatureLake, gammalake as native
 from gammalake.tests._model import KEYS
 
 DAYS, SYMBOLS, APPENDS = 40, [f"S{i:02d}" for i in range(30)], 4
@@ -136,9 +136,21 @@ READS = [
 ]
 
 
-def assert_reads_match(fs: GammaFeatureLake, ref: pl.DataFrame, features: list[str], start=None, end=None) -> None:
+def assert_reads_match(fs: GammaFeatureLake, ref: pl.DataFrame, features: list[str], start=None, end=None, sorted_=None, fell_back=False) -> None:
+    """The read matches ``ref``, scanning tables in the order of their files' statistics unless ``fell_back``.
+
+    With ``sorted_``, the read sorted some tables when true and none when false.
+    """
     expected = ref.filter(pl.col("timestamp").is_between(start or T0, end or ref["timestamp"].max())).select(KEYS + features)
+    before = native._sorted_scans(), native._ordered_scan_fallbacks()
     assert_frame_equal(fs.read(features, start=start, end=end).select(expected.columns), expected)
+    assert (native._ordered_scan_fallbacks() > before[1]) == fell_back
+    if sorted_ is not None:
+        assert (native._sorted_scans() > before[0]) == sorted_
+
+
+# Layouts whose files each hold their rows in key order, ranked by their statistics into key order.
+IN_ORDER = {None, reversed_commits, split_mid_day}
 
 
 @pytest.mark.parametrize("features, start, end", READS)
@@ -147,7 +159,7 @@ def test_rearranged_tables_read_the_same(appended, layout, features, start, end)
     fs, ref = appended
     for path in tables(fs) if layout else []:
         layout(path)
-    assert_reads_match(fs, ref, features, start, end)
+    assert_reads_match(fs, ref, features, start, end, sorted_=layout not in IN_ORDER)
 
 
 def assert_files_in_key_order(path: str) -> None:
@@ -166,7 +178,18 @@ def test_merges_write_their_files_in_key_order(appended):
     ref = pl.concat([ref.filter(pl.col("timestamp") < merged["timestamp"].min()), merged]).sort(KEYS)
     for path in tables(fs):
         assert_files_in_key_order(path)
-    assert_reads_match(fs, ref, ["f1", "f2"])
+    assert_reads_match(fs, ref, ["f1", "f2"], sorted_=False)
+
+
+def test_sort_tables_sorts_within_the_memory_limit(appended):
+    fs, ref = appended
+    fs = fs.model_copy(update={"memory_limit": 1 << 20})
+    for path in tables(fs):
+        shuffled(path)
+    assert len(fs.sort_tables()) == len(tables(fs))
+    for path in tables(fs):
+        assert_files_in_key_order(path)
+    assert_reads_match(fs, ref, ["f1", "f2"], sorted_=False)
 
 
 def test_sort_tables_leaves_tables_in_key_order_alone(appended):
@@ -189,7 +212,7 @@ def test_sort_tables_rewrites_tables_out_of_order(appended, layout, locked):
     for path in tables(fs):
         assert_files_in_key_order(path)
     assert fs.sort_tables() == []
-    assert_reads_match(fs, ref, ["f1", "f2"])
+    assert_reads_match(fs, ref, ["f1", "f2"], sorted_=False)
     assert_frame_equal(fs.describe(fs.feature_metadata_frame()), described)
 
 
@@ -207,4 +230,4 @@ def test_files_without_key_statistics_read_the_same(appended, features, start, e
         logged = [json.loads(line) for log in Path(path, "_delta_log").glob("*.json") for line in log.read_text().splitlines()]
         stats = [json.loads(a["add"]["stats"])["minValues"] for a in logged if "add" in a and a["add"]["path"] in live]
         assert sorted("timestamp" in s for s in stats) == [False] * len(rest) + [True]
-    assert_reads_match(fs, ref, features, start, end)
+    assert_reads_match(fs, ref, features, start, end, fell_back=True)

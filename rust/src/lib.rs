@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use gamma_lake_core::arrow::datatypes::SchemaRef;
 pub use gamma_lake_core::*;
+#[doc(hidden)]
+pub use gamma_lake_delta::ordered_scan_fallbacks;
 pub use gamma_lake_delta::{DeltaOptions, DeltaStore};
 
 /// Opens a lake using the configured Delta store.

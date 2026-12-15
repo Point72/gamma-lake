@@ -204,9 +204,15 @@ impl StoredTable for LockingTable {
             .await
     }
 
-    async fn rewrite_ordered(self: Box<Self>, order: &[String]) -> Result<bool> {
+    async fn rewrite_ordered(
+        self: Box<Self>,
+        order: &[String],
+        budget: Option<usize>,
+    ) -> Result<bool> {
         let Self { store, name, table } = *self;
-        store.commit(&name, table.rewrite_ordered(order)).await
+        store
+            .commit(&name, table.rewrite_ordered(order, budget))
+            .await
     }
 
     async fn append(self: Box<Self>, batch: RecordBatch) -> Result<()> {
