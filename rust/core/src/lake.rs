@@ -23,7 +23,7 @@ use crate::lock::{LockingStore, TableLock};
 use crate::predicate::{column, Dnf};
 use crate::runtime::{block_on, blocking};
 use crate::scan::{checked_scan, frame as scan_frame};
-use crate::sort::sorted_stream;
+use crate::sort::ordered_stream;
 use crate::store::{StoredTable, TableStore};
 use crate::stream::{AsyncBatchStream, BatchStream};
 use crate::transaction;
@@ -289,7 +289,7 @@ fn with_joined(
     Ok(Box::pin(RecordBatchStreamAdapter::new(schema, stream)))
 }
 
-/// The inputs of a read, sorted by [`sorted_stream`] and zipped by [`zip_aligned`].
+/// The inputs of a read, put in key order by [`ordered_stream`] and zipped by [`zip_aligned`].
 struct ReadInputs {
     /// Resolved feature names in output order.
     names: Vec<String>,
@@ -440,7 +440,7 @@ impl Lake {
             let table = Arc::<dyn StoredTable>::from(
                 self.table(&self.options.feature_metadata_path).await?,
             );
-            let df = scan_frame(&ctx, table, &Dnf::default())?;
+            let df = scan_frame(&ctx, table, &Dnf::default(), &[])?;
             let df = normalize(df)?;
             let schema = df.schema().inner().clone();
             let batch = concat_batches(&schema, &df.collect().await?)?;
@@ -480,9 +480,10 @@ impl Lake {
     /// left-joined to the index on all sort keys. Each feature is read the way its own signal
     /// type says, also when a table holds features of different signal types.
     ///
-    /// By default the requested columns are decoded into memory before the first batch is
-    /// returned, and a table whose rows are not stored in key order is copied once to sort
-    /// it, which can double its share of peak memory. With [`LakeOptions::memory_limit`], the
+    /// By default each table is scanned with [`StoredTable::scan_ordered`] and its requested
+    /// columns are decoded into memory before the first batch is returned. A table whose rows
+    /// the scan returns in key order is not sorted; any other is copied once to sort it, which
+    /// can double its share of peak memory. With [`LakeOptions::memory_limit`], the
     /// index and each scan of a feature table share the limit equally and are sorted one at
     /// a time by an external sort that spills to the system temporary directory beyond its
     /// share. Scans then decode batches of fewer than `batch_size` rows when a batch would
@@ -606,7 +607,7 @@ impl Lake {
             let scans = 1 + plan.tables.iter().filter(|t| t.join.is_none()).count();
             (limit / scans).max(1)
         });
-        let sort = move |frame, keep_keys| sorted_stream(frame, keys, keep_keys, budget);
+        let sort = move |frame, keep_keys| ordered_stream(frame, keys, keep_keys, budget);
         let index = sort(plan.index, true);
         let prepare = |mut input: TableInput| async move {
             if let Some(join) = input.join.take() {
@@ -769,7 +770,14 @@ impl Lake {
             .iter()
             .map(|k| column(INDEX, k))
             .collect::<Vec<_>>();
-        let index = scan_frame(&ctx, Arc::from(index_table), dnf)?;
+        // Inputs read by position are scanned in key order where their stores can, so that
+        // `ordered_stream` need not sort them. Under a memory limit they are sorted, spilling.
+        let order: &[String] = if self.options.memory_limit.is_none() {
+            &self.sort_keys
+        } else {
+            &[]
+        };
+        let index = scan_frame(&ctx, Arc::from(index_table), dnf, order)?;
         let index = normalize(index.alias(INDEX)?.select(keys)?)?;
 
         // Groups of one table read the same version of it.
@@ -804,13 +812,14 @@ impl Lake {
             {
                 return Err(integrity(addr, format!("missing column {missing:?}")));
             }
+            let order = if join.is_none() { order } else { &[] };
             let scan = |names: &[&str], dnf: &Dnf| {
                 let projection = key_names
                     .iter()
                     .chain(names.iter())
                     .map(|n| column(relation, n).alias(*n))
                     .collect::<Vec<_>>();
-                let frame = scan_frame(&ctx, table.clone(), dnf)?.alias(relation)?;
+                let frame = scan_frame(&ctx, table.clone(), dnf, order)?.alias(relation)?;
                 normalize(frame.select(projection)?)
             };
             let frame = match &join {
@@ -863,7 +872,7 @@ impl Lake {
         }
         let metadata_table =
             Arc::<dyn StoredTable>::from(self.table(&self.options.feature_metadata_path).await?);
-        let metadata = scan_frame(ctx, metadata_table, &Dnf::default())?;
+        let metadata = scan_frame(ctx, metadata_table, &Dnf::default(), &[])?;
         let metadata = normalize(metadata)?;
         let schema = metadata.schema().inner().clone();
         let rows = feature_rows(&concat_batches(&schema, &metadata.collect().await?)?)?;
@@ -947,7 +956,7 @@ impl Lake {
 
     async fn scan_table(&self, table: Box<dyn StoredTable>, dnf: &Dnf) -> Result<BatchStream> {
         let ctx = self.context()?;
-        let df = normalize(scan_frame(&ctx, Arc::from(table), dnf)?)?;
+        let df = normalize(scan_frame(&ctx, Arc::from(table), dnf, &[])?)?;
         Ok(BatchStream::from_plan(df.execute_stream().await?))
     }
 
@@ -975,7 +984,7 @@ impl Lake {
 
     /// Every row of `table`.
     pub(crate) async fn read_all(&self, table: &dyn StoredTable) -> Result<RecordBatch> {
-        let scan = checked_scan(table, None, &Dnf::default(), self.options.batch_size).await?;
+        let scan = checked_scan(table, None, &Dnf::default(), self.options.batch_size, &[]).await?;
         let schema = scan.schema.clone();
         let batches = scan.stream.try_collect::<Vec<_>>().await?;
         Ok(concat_batches(&schema, &batches)?)

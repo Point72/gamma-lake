@@ -758,6 +758,12 @@ impl Lake {
         py.detach(|| self.inner.restore(at)).map_err(to_py)
     }
 
+    /// Rewrites the index and the feature tables whose rows are out of key order; returns
+    /// their addresses.
+    fn sort_tables(&self, py: Python<'_>) -> PyResult<Vec<String>> {
+        py.detach(|| self.inner.sort_tables()).map_err(to_py)
+    }
+
     /// Moves the latest versions of `features` into one new table; returns its address,
     /// or `None` when they already share one.
     fn consolidate(&self, py: Python<'_>, features: Vec<String>) -> PyResult<Option<String>> {
@@ -847,10 +853,26 @@ fn _live_streams() -> usize {
     gamma_lake::live_streams()
 }
 
+/// Number of table scans sorted because their rows arrived out of key order, for tests of
+/// ordered reads.
+#[pyfunction]
+fn _sorted_scans() -> usize {
+    gamma_lake::sorted_scans()
+}
+
+/// Number of ordered scans of Delta tables that scanned without reading files in key order,
+/// for tests of ordered reads.
+#[pyfunction]
+fn _ordered_scan_fallbacks() -> usize {
+    gamma_lake::ordered_scan_fallbacks()
+}
+
 #[pymodule]
 fn gammalake(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(_live_streams, m)?)?;
+    m.add_function(wrap_pyfunction!(_sorted_scans, m)?)?;
+    m.add_function(wrap_pyfunction!(_ordered_scan_fallbacks, m)?)?;
     m.add_class::<Lake>()?;
     m.add_class::<FeatureTable>()?;
     m.add_class::<ArrowStream>()?;

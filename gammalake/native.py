@@ -851,6 +851,18 @@ class NativeLake:
         micros = (timestamp - dt.datetime(1970, 1, 1, tzinfo=dt.UTC)) // dt.timedelta(microseconds=1)
         self._lake.restore(micros)
 
+    def sort_tables(self) -> list[str]:
+        """Rewrites the tables whose rows are out of key order, so that reads need not sort
+        them, and returns the addresses of the tables rewritten.
+
+        The index and every table of features or targets are checked by scanning their keys.
+        A table out of order, after a merge by gamma-lake 0.2, a write inside its range or files
+        written outside the lake, is rewritten in one commit that changes no values. With
+        ``memory_limit``, each sort spills beyond the limit. This is not atomic across tables:
+        :class:`PartialWriteError` means some tables were rewritten.
+        """
+        return self._lake.sort_tables()
+
     def consolidate_feature_groups(self, features: Sequence[str]) -> str | None:
         """Moves the latest versions of ``features`` into one new table and returns its
         address, or ``None`` when they already share a table.

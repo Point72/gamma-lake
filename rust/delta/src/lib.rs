@@ -8,17 +8,36 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
-use deltalake::arrow::array::RecordBatch;
-use deltalake::arrow::compute::cast;
+use deltalake::arrow::array::{ArrayRef, RecordBatch};
+use deltalake::arrow::compute::{cast, lexsort_to_indices, SortColumn};
 use deltalake::arrow::datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit};
+use deltalake::datafusion::catalog::streaming::StreamingTable;
 use deltalake::datafusion::catalog::Session;
-use deltalake::datafusion::common::{Column, TableReference};
-use deltalake::datafusion::logical_expr::{cast as cast_expr, Expr};
+use deltalake::datafusion::common::runtime::SpawnedTask;
+use deltalake::datafusion::common::tree_node::{Transformed, TreeNode};
+use deltalake::datafusion::common::{Column, JoinType, ScalarValue, TableReference};
+use deltalake::datafusion::datasource::physical_plan::{
+    FileGroup, FileGroupPartitioner, FileScanConfig, FileScanConfigBuilder,
+};
+use deltalake::datafusion::datasource::source::DataSourceExec;
+use deltalake::datafusion::error::DataFusionError;
+use deltalake::datafusion::execution::memory_pool::FairSpillPool;
+use deltalake::datafusion::execution::runtime_env::RuntimeEnvBuilder;
+use deltalake::datafusion::execution::TaskContext;
+use deltalake::datafusion::functions::expr_fn::coalesce;
+use deltalake::datafusion::logical_expr::{cast as cast_expr, lit, when, Expr, LogicalPlan};
+use deltalake::datafusion::physical_optimizer::pruning::PruningStatistics;
+use deltalake::datafusion::physical_plan::stream::RecordBatchStreamAdapter;
+use deltalake::datafusion::physical_plan::streaming::PartitionStream;
+use deltalake::datafusion::physical_plan::{
+    execute_stream, ExecutionPlan, ExecutionPlanProperties, SendableRecordBatchStream,
+};
 use deltalake::datafusion::prelude::{DataFrame, SessionContext};
 use deltalake::delta_datafusion::{DeltaColumn, DeltaSessionContext};
 use deltalake::kernel::transaction::{CommitBuilder, CommitProperties, TransactionError};
@@ -33,7 +52,7 @@ use futures::{StreamExt, TryStreamExt};
 use gamma_lake_core::runtime::threads;
 use gamma_lake_core::store::{
     before_first_commit, entangled, extends, segments, version_at, CreateOptions, StoredTable,
-    TableScan, TableStore,
+    TableScan, TableStore, TableStream,
 };
 use gamma_lake_core::{Dnf, Error, Result};
 use serde_json::{json, Value};
@@ -84,7 +103,9 @@ fn delta_err(e: DeltaTableError) -> Error {
 
 /// The frame over delta-rs's DataFusion provider that [`StoredTable::scan`] executes, and
 /// the schema of its output. `longs` are the columns of `stored_schema` that the table stores
-/// as longs; they are cast to their types in `stored_schema` before `dnf` filters them.
+/// as longs; they are cast to their types in `stored_schema` before `dnf` filters them. With
+/// `in_order`, the plan keeps the files of the scan in one partition, in the order delta-rs
+/// lists them, for [`in_key_order`] to reorder.
 fn scan_frame(
     provider: Arc<dyn deltalake::datafusion::catalog::TableProvider>,
     stored_schema: SchemaRef,
@@ -92,12 +113,23 @@ fn scan_frame(
     columns: Option<&[String]>,
     dnf: &Dnf,
     batch_size: usize,
+    in_order: bool,
 ) -> Result<(DataFrame, SchemaRef)> {
     let relation = "t";
-    let ctx = gamma_lake_core::runtime::session_context(&[(
-        "datafusion.execution.batch_size",
-        batch_size.to_string(),
-    )])?;
+    let mut overrides = vec![("datafusion.execution.batch_size", batch_size.to_string())];
+    if in_order {
+        overrides.extend([
+            (
+                "datafusion.optimizer.repartition_file_scans",
+                "false".into(),
+            ),
+            (
+                "datafusion.optimizer.enable_round_robin_repartition",
+                "false".into(),
+            ),
+        ]);
+    }
+    let ctx = gamma_lake_core::runtime::session_context(&overrides)?;
     let mut frame = ctx.read_table(provider)?.alias(relation)?;
     if !longs.is_empty() {
         let expressions = frame
@@ -265,6 +297,17 @@ async fn earliest_commit(store: &dyn deltalake::ObjectStore) -> Result<u64> {
 
 /// Default Parquet file size target of [`DeltaStore`], in bytes.
 pub const DEFAULT_TARGET_FILE_SIZE: u64 = 128 * 1024 * 1024;
+
+static FALLBACKS: AtomicUsize = AtomicUsize::new(0);
+
+/// Number of [`StoredTable::scan_ordered`] calls in this process that scanned as
+/// [`StoredTable::scan`] does, without reading files in key order: for a table with deletion
+/// vectors or files without statistics on the first key, or a scan whose files the ranks do not
+/// name, as when delta-rs names scanned files differently. For tests of ordered scans.
+#[doc(hidden)]
+pub fn ordered_scan_fallbacks() -> usize {
+    FALLBACKS.load(AtomicOrdering::Relaxed)
+}
 
 /// Delta tables under a local directory or an object store URL.
 ///
@@ -749,6 +792,364 @@ impl DeltaStored {
             .map_err(|e| commit_err(name, e))?;
         Ok(())
     }
+
+    /// The rank of each file of this version, by its path, in ascending order of the file's
+    /// minimum and then maximum value of the first column of `order`, then of each other
+    /// column of `order` that every file has statistics on. `None` when a file has no
+    /// statistics on the first column, or has a deletion vector, which delta-rs reads in a
+    /// single partition.
+    fn ranks(&self, order: &[String]) -> Result<Option<HashMap<StorePath, usize>>> {
+        let snapshot = self.table.snapshot().map_err(delta_err)?;
+        let files = snapshot.log_data();
+        if files
+            .iter()
+            .any(|file| file.deletion_vector_descriptor().is_some())
+        {
+            return Ok(None);
+        }
+        let bounds = |key: &String| {
+            let key = Column::from_name(key);
+            let (min, max) = (files.min_values(&key)?, files.max_values(&key)?);
+            (min.null_count() == 0 && max.null_count() == 0).then_some([min, max])
+        };
+        let Some(first) = order.first().and_then(bounds) else {
+            return Ok(None);
+        };
+        // Files with equal bounds on the first key, such as parts of one timestamp, are
+        // ranked by the bounds of the other keys that every file has statistics on.
+        let bounds: Vec<SortColumn> = std::iter::once(first)
+            .chain(order[1..].iter().filter_map(bounds))
+            .flatten()
+            .map(|values| SortColumn {
+                values,
+                options: None,
+            })
+            .collect();
+        let Ok(order) = lexsort_to_indices(&bounds, None) else {
+            return Ok(None);
+        };
+        // delta-rs names a scanned file by its object store path from the store's root.
+        let root = StorePath::from_url_path(self.table.table_url().path())
+            .map_err(|e| Error::Store(Box::new(e)))?;
+        let paths: Vec<StorePath> = files
+            .iter()
+            .map(|file| {
+                root.parts()
+                    .chain(file.object_store_path().parts())
+                    .collect()
+            })
+            .collect();
+        Ok(Some(
+            order
+                .values()
+                .iter()
+                .enumerate()
+                .map(|(rank, &file)| (paths[file as usize].clone(), rank))
+                .collect(),
+        ))
+    }
+}
+
+impl DeltaStored {
+    /// The range of column `key` that [`DeltaStored::replace_merged`] rewrites to merge
+    /// `source`: the range of `source`, widened until every file whose statistics on `key`
+    /// meet the range lies inside it, so that no file is rewritten in part. `None` when a
+    /// file has a deletion vector or no statistics on `key`, or `source` has a null `key`.
+    fn merged_range(
+        &self,
+        source: &RecordBatch,
+        key: &str,
+    ) -> Result<Option<(ScalarValue, ScalarValue)>> {
+        let snapshot = self.table.snapshot().map_err(delta_err)?;
+        let files = snapshot.log_data();
+        if files
+            .iter()
+            .any(|file| file.deletion_vector_descriptor().is_some())
+        {
+            return Ok(None);
+        }
+        let column = Column::from_name(key);
+        let (Some(min), Some(max)) = (files.min_values(&column), files.max_values(&column)) else {
+            return Ok(None);
+        };
+        let values = source
+            .column_by_name(key)
+            .ok_or_else(|| Error::InvalidArgument(format!("missing sort key {key:?}")))?;
+        if values.is_empty() || [&min, &max, values].iter().any(|a| a.null_count() > 0) {
+            return Ok(None);
+        }
+        let scalars = |array: &ArrayRef| {
+            (0..array.len())
+                .map(|i| ScalarValue::try_from_array(array, i))
+                .collect::<std::result::Result<Vec<_>, _>>()
+        };
+        let source = scalars(values)?;
+        let files: Vec<_> = scalars(&min)?.into_iter().zip(scalars(&max)?).collect();
+        let less = |a: &ScalarValue, b: &ScalarValue| a.partial_cmp(b).map(|o| o.is_lt());
+        let (mut lo, mut hi) = (source[0].clone(), source[0].clone());
+        for value in &source[1..] {
+            let (Some(below), Some(above)) = (less(value, &lo), less(&hi, value)) else {
+                return Ok(None);
+            };
+            if below {
+                lo = value.clone();
+            }
+            if above {
+                hi = value.clone();
+            }
+        }
+        loop {
+            let mut widened = false;
+            for (min, max) in &files {
+                let (Some(after), Some(before)) = (less(&hi, min), less(max, &lo)) else {
+                    return Ok(None);
+                };
+                if after || before {
+                    continue;
+                }
+                if less(min, &lo) == Some(true) {
+                    (lo, widened) = (min.clone(), true);
+                }
+                if less(&hi, max) == Some(true) {
+                    (hi, widened) = (max.clone(), true);
+                }
+            }
+            if !widened {
+                return Ok(Some((lo, hi)));
+            }
+        }
+    }
+
+    /// [`StoredTable::merge`] as one Delta write that replaces the rows with `keys[0]` in
+    /// `range` by those rows merged with `source` and sorted by `keys`, so that the files it
+    /// writes hold their rows in key order, as appends leave them. `source`'s keys are all in
+    /// `range`, so the rows outside it are those a Delta MERGE would leave unchanged.
+    async fn replace_merged(
+        self: Box<Self>,
+        source: RecordBatch,
+        keys: &[String],
+        update: &[String],
+        (lo, hi): (ScalarValue, ScalarValue),
+    ) -> Result<()> {
+        let plain = |name: &str| Expr::Column(Column::new_unqualified(name));
+        let in_range = plain(&keys[0])
+            .gt_eq(lit(lo))
+            .and(plain(&keys[0]).lt_eq(lit(hi)));
+        // Scans keep plain string and binary types, as the Delta MERGE does.
+        let ctx = delta_context(&[(
+            "datafusion.execution.parquet.schema_force_view_types",
+            "false".to_string(),
+        )])?;
+        let target = ctx
+            .read_table(self.table.table_provider().await?)?
+            .filter(in_range.clone())?;
+        let schema = target.schema().inner().clone();
+        let source_fields: HashSet<String> = source
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| f.name().clone())
+            .collect();
+        let on: Vec<Expr> = keys
+            .iter()
+            .map(|k| column("target", k).eq(column("source", k)))
+            .collect();
+        // Rows of `source` have a non-null `keys[0]`, and so do rows of the target in range.
+        let from_source = column("source", &keys[0]).is_not_null();
+        let inserted = column("target", &keys[0]).is_null();
+        let columns: Vec<Expr> = schema
+            .fields()
+            .iter()
+            .map(|f| {
+                let name = f.name();
+                let (source, target) = (column("source", name), column("target", name));
+                let value = if keys.contains(name) {
+                    coalesce(vec![source, target])
+                } else if update.contains(name) {
+                    when(from_source.clone(), source).otherwise(target)?
+                } else if source_fields.contains(name) {
+                    when(inserted.clone(), source).otherwise(target)?
+                } else {
+                    target
+                };
+                Ok(value.alias(name))
+            })
+            .collect::<Result<_>>()?;
+        let merged = target
+            .alias("target")?
+            .join_on(ctx.read_batch(source)?.alias("source")?, JoinType::Full, on)?
+            .select(columns)?
+            .sort(keys.iter().map(|k| plain(k).sort(true, true)).collect())?;
+        let rows = in_order(&ctx, merged, &schema, None).await?;
+        let committing = self.committing();
+        self.table
+            .write(vec![])
+            .with_input_plan(rows)
+            .with_save_mode(SaveMode::Overwrite)
+            .with_replace_where(in_range)
+            .with_session_state(delta_session()?)
+            .with_writer_properties(self.properties)
+            .with_target_file_size(NonZeroU64::new(self.target_file_size))
+            .with_commit_properties(committing)
+            .await
+            .map_err(|e| commit_err(&self.name, e))?;
+        Ok(())
+    }
+}
+
+/// `plan`, a scan of one partition, with its Parquet files read in the order of `ranks` and
+/// split into partitions that are contiguous in that order, so that the partitions, read one
+/// after another, read the files in order. `None` when `plan` is not a scan of one partition
+/// over one Parquet file scan, or reads a file that `ranks` does not rank.
+fn in_key_order(
+    plan: Arc<dyn ExecutionPlan>,
+    ranks: &HashMap<StorePath, usize>,
+) -> Result<Option<Arc<dyn ExecutionPlan>>> {
+    if plan.output_partitioning().partition_count() != 1 {
+        return Ok(None);
+    }
+    let (mut scans, mut partitions) = (0, 0);
+    let plan = plan
+        .transform_up(|node| {
+            let Some(config) = node
+                .downcast_ref::<DataSourceExec>()
+                .and_then(|exec| exec.data_source().downcast_ref::<FileScanConfig>())
+                .cloned()
+            else {
+                return Ok(Transformed::no(node));
+            };
+            scans += 1;
+            let ranked: Option<Vec<_>> = config
+                .file_groups
+                .iter()
+                .flat_map(FileGroup::iter)
+                .map(|file| {
+                    let rank = ranks.get(&file.object_meta.location);
+                    Some((*rank.filter(|_| file.range.is_none())?, file.clone()))
+                })
+                .collect();
+            let Some(mut files) = ranked else {
+                return Ok(Transformed::no(node));
+            };
+            files.sort_by_key(|(rank, _)| *rank);
+            let files = FileGroup::new(files.into_iter().map(|(_, file)| file).collect());
+            // Splits the files by size into contiguous ranges, as DataFusion splits a scan.
+            let groups = FileGroupPartitioner::new()
+                .with_target_partitions(threads())
+                .repartition_file_groups(std::slice::from_ref(&files))
+                .unwrap_or_else(|| vec![files]);
+            partitions = groups.len();
+            // Each partition reads its own files in order, without stealing other partitions'.
+            let config = FileScanConfigBuilder::from(config)
+                .with_file_groups(groups)
+                .with_preserve_order(true)
+                .build();
+            Ok(Transformed::yes(
+                DataSourceExec::from_data_source(config) as Arc<dyn ExecutionPlan>
+            ))
+        })?
+        .data;
+    let rewritten = scans == 1 && plan.output_partitioning().partition_count() == partitions;
+    Ok(rewritten.then_some(plan))
+}
+
+/// A plan for a writer that returns the rows of `frame`, sorted into one partition, in that
+/// order, with the types and nullable fields of `schema`. Planned as a sort, the rows would
+/// reach the writer in their old order: a sort under a write that requires no order is
+/// dropped. With a `budget`, the sort spills to disk beyond that many bytes.
+async fn in_order(
+    ctx: &SessionContext,
+    frame: DataFrame,
+    schema: &Schema,
+    budget: Option<usize>,
+) -> Result<LogicalPlan> {
+    let fields = schema
+        .fields()
+        .iter()
+        .map(|f| f.as_ref().clone().with_nullable(true));
+    let schema = Arc::new(Schema::new(fields.collect::<Vec<_>>()));
+    let mut task = frame.task_ctx();
+    if let Some(budget) = budget {
+        let mut config = task.session_config().clone();
+        config.options_mut().execution.sort_spill_reservation_bytes = (budget / 8).min(10 << 20);
+        let runtime = RuntimeEnvBuilder::from_runtime_env(&task.runtime_env())
+            .with_memory_pool(Arc::new(FairSpillPool::new(budget)))
+            .build_arc()?;
+        task = task.with_session_config(config).with_runtime(runtime);
+    }
+    let rows = InOrder {
+        schema: schema.clone(),
+        task: Arc::new(task),
+        plan: frame.create_physical_plan().await?,
+    };
+    let rows = StreamingTable::try_new(schema, vec![Arc::new(rows)])?;
+    Ok(ctx.read_table(Arc::new(rows))?.into_unoptimized_plan())
+}
+
+/// The rows of `plan`, a plan of one partition, in the order it returns them, cast to the
+/// types of `schema`, as one partition of a [`StreamingTable`]. Expressions may return view
+/// types where `schema` has plain ones.
+#[derive(Debug)]
+struct InOrder {
+    schema: SchemaRef,
+    task: Arc<TaskContext>,
+    plan: Arc<dyn ExecutionPlan>,
+}
+
+impl PartitionStream for InOrder {
+    fn schema(&self) -> &SchemaRef {
+        &self.schema
+    }
+
+    fn execute(&self, _ctx: Arc<TaskContext>) -> SendableRecordBatchStream {
+        let schema = self.schema.clone();
+        let stream = match execute_stream(Arc::clone(&self.plan), Arc::clone(&self.task)) {
+            Ok(stream) => stream,
+            Err(e) => {
+                return Box::pin(RecordBatchStreamAdapter::new(
+                    schema,
+                    futures::stream::once(async { Err(e) }),
+                ))
+            }
+        };
+        let cast_to = schema.clone();
+        let batches = stream.map(move |batch| {
+            let batch = batch?;
+            let columns = batch
+                .columns()
+                .iter()
+                .zip(cast_to.fields())
+                .map(|(c, f)| cast(c, f.data_type()))
+                .collect::<std::result::Result<_, _>>()?;
+            Ok(RecordBatch::try_new(cast_to.clone(), columns)?)
+        });
+        Box::pin(RecordBatchStreamAdapter::new(schema, batches))
+    }
+}
+
+/// The batches of `plan`'s partitions in partition order. The partitions run concurrently,
+/// each collecting its batches until its turn.
+fn partitions_in_order(plan: Arc<dyn ExecutionPlan>, task: Arc<TaskContext>) -> TableStream {
+    let count = plan.output_partitioning().partition_count();
+    let partitions = futures::stream::iter(0..count)
+        .map(move |partition| {
+            let (plan, task) = (Arc::clone(&plan), Arc::clone(&task));
+            SpawnedTask::spawn(async move {
+                plan.execute(partition, task)?.try_collect::<Vec<_>>().await
+            })
+            .join_unwind()
+        })
+        .buffered(threads());
+    Box::pin(partitions.flat_map(|partition| {
+        let batches = match partition {
+            Ok(Ok(batches)) => batches.into_iter().map(Ok).collect(),
+            Ok(Err(e)) => vec![Err(Error::from(e))],
+            Err(e) => vec![Err(Error::DataFusion(DataFusionError::External(Box::new(
+                e,
+            ))))],
+        };
+        futures::stream::iter(batches)
+    }))
 }
 
 #[async_trait]
@@ -770,6 +1171,7 @@ impl StoredTable for DeltaStored {
             columns,
             dnf,
             batch_size,
+            false,
         )?;
         let stream = frame
             .execute_stream()
@@ -779,6 +1181,91 @@ impl StoredTable for DeltaStored {
             schema,
             stream: Box::pin(stream),
         })
+    }
+
+    /// Reads the table's files in ascending order of their statistics on the `order` columns,
+    /// as [`DeltaStored::ranks`] ranks them, in partitions that are contiguous in that order
+    /// and read concurrently. Rows
+    /// come out in order when each file holds its rows in order and the files' key ranges do
+    /// not overlap, as appends of rows in key order leave them. Tables with deletion vectors,
+    /// or files without statistics on that column, are scanned as [`StoredTable::scan`] does.
+    async fn scan_ordered(
+        &self,
+        columns: Option<&[String]>,
+        dnf: &Dnf,
+        batch_size: usize,
+        order: &[String],
+    ) -> Result<TableScan> {
+        let Some(ranks) = self.ranks(order)? else {
+            FALLBACKS.fetch_add(1, AtomicOrdering::Relaxed);
+            return self.scan(columns, dnf, batch_size).await;
+        };
+        let (frame, schema) = scan_frame(
+            self.table.table_provider().await?,
+            self.schema(),
+            &self.longs,
+            columns,
+            dnf,
+            batch_size,
+            true,
+        )?;
+        let task = Arc::new(frame.task_ctx());
+        let plan = frame.create_physical_plan().await?;
+        let Some(plan) = in_key_order(plan, &ranks)? else {
+            FALLBACKS.fetch_add(1, AtomicOrdering::Relaxed);
+            return self.scan(columns, dnf, batch_size).await;
+        };
+        Ok(TableScan {
+            schema,
+            stream: partitions_in_order(plan, task),
+        })
+    }
+
+    /// Overwrites the table with its rows sorted by `order` in one commit. The rows stream
+    /// from the scan through a sort into the writer, and the table keeps its schema and
+    /// properties. With a `budget`, the sort spills to disk beyond that many bytes.
+    async fn rewrite_ordered(
+        self: Box<Self>,
+        order: &[String],
+        budget: Option<usize>,
+    ) -> Result<bool> {
+        // Under a budget the rows are sorted in one stream, in batches of an eighth of it at
+        // most, as reads under a memory limit sort.
+        let row_bytes: usize = self
+            .schema
+            .fields()
+            .iter()
+            .map(|f| f.data_type().primitive_width().unwrap_or(32))
+            .sum();
+        let overrides = budget.map_or_else(Vec::new, |budget| {
+            let batch = (budget / 8 / row_bytes.max(1)).clamp(1, 8192);
+            vec![
+                ("datafusion.execution.target_partitions", "1".to_string()),
+                ("datafusion.execution.batch_size", batch.to_string()),
+            ]
+        });
+        let ctx = delta_context(&overrides)?;
+        let target = ctx.read_table(self.table.table_provider().await?)?;
+        let schema = target.schema().inner().clone();
+        let sorted = target.sort(
+            order
+                .iter()
+                .map(|k| Expr::Column(Column::new_unqualified(k)).sort(true, true))
+                .collect(),
+        )?;
+        let rows = in_order(&ctx, sorted, &schema, budget).await?;
+        let committing = self.committing();
+        self.table
+            .write(vec![])
+            .with_input_plan(rows)
+            .with_save_mode(SaveMode::Overwrite)
+            .with_session_state(delta_session()?)
+            .with_writer_properties(self.properties)
+            .with_target_file_size(NonZeroU64::new(self.target_file_size))
+            .with_commit_properties(committing)
+            .await
+            .map_err(|e| commit_err(&self.name, e))?;
+        Ok(true)
     }
 
     async fn append(self: Box<Self>, batch: RecordBatch) -> Result<()> {
@@ -825,6 +1312,9 @@ impl StoredTable for DeltaStored {
             .reduce(Expr::and)
             .ok_or_else(|| Error::InvalidArgument("merge needs at least one key".into()))?;
         let source = self.to_longs(source)?;
+        if let Some(range) = self.merged_range(&source, &keys[0])? {
+            return self.replace_merged(source, keys, update, range).await;
+        }
         let schema = source.schema();
         // Scans keep plain string and binary types, so merged files record the same Arrow
         // types as files the Python `deltalake` merge writes.
@@ -1299,6 +1789,286 @@ mod tests {
     }
 
     #[test]
+    fn ordered_scans_read_files_in_key_order() {
+        use deltalake::arrow::array::{Float64Array, Int64Array};
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut store =
+            DeltaStore::new(dir.path().to_str().unwrap(), DeltaOptions::default()).unwrap();
+        // Uncompressed files of several row groups, large enough for the scan to split them.
+        store.properties = WriterProperties::builder()
+            .set_compression(Compression::UNCOMPRESSED)
+            .set_max_row_group_row_count(Some(50_000))
+            .build();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("k", DataType::Int64, true),
+            Field::new("v", DataType::Float64, true),
+        ]));
+        let batch = |keys: std::ops::Range<i64>| {
+            let values = Float64Array::from_iter_values(keys.clone().map(|k| k as f64));
+            let keys = Int64Array::from_iter_values(keys);
+            RecordBatch::try_new(schema.clone(), vec![Arc::new(keys), Arc::new(values)]).unwrap()
+        };
+        let n = 250_000;
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            // Committed out of key order.
+            store
+                .create("t", batch(2 * n..3 * n), &CreateOptions::default())
+                .await
+                .unwrap();
+            for keys in [0..n, n..2 * n] {
+                let table = store.open("t").await.unwrap().unwrap();
+                table.append(batch(keys)).await.unwrap();
+            }
+            let table = store.open("t").await.unwrap().unwrap();
+            let scan = table
+                .scan_ordered(None, &Dnf::default(), 8192, &["k".into()])
+                .await
+                .unwrap();
+            let batches: Vec<RecordBatch> = scan.stream.try_collect().await.unwrap();
+            let keys: Vec<i64> = batches
+                .iter()
+                .flat_map(|b| {
+                    b.column(0)
+                        .as_any()
+                        .downcast_ref::<Int64Array>()
+                        .unwrap()
+                        .values()
+                        .to_vec()
+                })
+                .collect();
+            assert_eq!(keys, (0..3 * n).collect::<Vec<_>>());
+        });
+    }
+
+    /// Table `name` of `store`, as [`TableStore::open`] opens it.
+    async fn stored(store: &DeltaStore, name: &str) -> DeltaStored {
+        let table = DeltaTableBuilder::from_url(store.table_url(name).unwrap())
+            .unwrap()
+            .load()
+            .await
+            .unwrap();
+        let (schema, longs) = table_schema(&table).unwrap();
+        DeltaStored {
+            name: name.into(),
+            table,
+            schema,
+            longs,
+            properties: store.properties.clone(),
+            target_file_size: store.target_file_size,
+            tag: None,
+        }
+    }
+
+    /// Tables written by the core's appends and merges read through the ordered fast path:
+    /// their files are ranked, the scan is planned in key order, and the rows come out in
+    /// key order without a sort.
+    #[test]
+    fn tables_the_core_writes_scan_in_key_order_without_sorting() {
+        use deltalake::arrow::array::{Float64Array, Int64Array, StringArray};
+        use deltalake::arrow::compute::concat_batches;
+        use gamma_lake_core::{AddOptions, Lake, LakeOptions, OverlapMode};
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let base = dir.path().to_str().unwrap();
+        let store = || DeltaStore::new(base, DeltaOptions::default()).unwrap();
+        let symbols: Vec<String> = (0..50).map(|s| format!("s{s:02}")).collect();
+        let index = Arc::new(Schema::new(vec![
+            Field::new("ts", DataType::Int64, true),
+            Field::new("sym", DataType::Utf8, true),
+        ]));
+        let frame = |days: std::ops::Range<i64>, scale: f64| {
+            let (ts, sym): (Vec<i64>, Vec<&str>) = days
+                .flat_map(|d| symbols.iter().map(move |s| (d, s.as_str())))
+                .unzip();
+            let f = Float64Array::from_iter_values(ts.iter().map(|&d| d as f64 * scale));
+            let sym = StringArray::from(sym);
+            let mut fields = index.fields().to_vec();
+            fields.push(Arc::new(Field::new("f", DataType::Float64, true)));
+            RecordBatch::try_new(
+                Arc::new(Schema::new(fields)),
+                vec![Arc::new(Int64Array::from(ts)), Arc::new(sym), Arc::new(f)],
+            )
+            .unwrap()
+        };
+        let mut options = LakeOptions::default();
+        options.primary_sort_key = "ts".into();
+        let lake = Lake::create_with_store(Arc::new(store()), index.clone(), options).unwrap();
+        let mut add = AddOptions::default();
+        for days in [0..500, 500..1000, 1000..1500, 1500..2000] {
+            lake.add(vec![frame(days, 1.0)], &add).unwrap();
+        }
+        // Overwrites part of the range and extends it.
+        add.overlap_mode = OverlapMode::Merge;
+        lake.add(vec![frame(800..2400, 2.0)], &add).unwrap();
+
+        let store = store();
+        let mut tables: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("delta_"))
+            .collect();
+        tables.push("index".into());
+        let keys = ["ts".to_string(), "sym".to_string()];
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            for name in &tables {
+                let stored = stored(&store, name).await;
+                let ranks = stored.ranks(&keys).unwrap().expect("files are ranked");
+                let (frame, _) = scan_frame(
+                    stored.table.table_provider().await.unwrap(),
+                    stored.schema(),
+                    &stored.longs,
+                    None,
+                    &Dnf::default(),
+                    8192,
+                    true,
+                )
+                .unwrap();
+                let task = Arc::new(frame.task_ctx());
+                let plan = frame.create_physical_plan().await.unwrap();
+                let plan = in_key_order(plan, &ranks).unwrap();
+                let plan = plan.unwrap_or_else(|| panic!("{name} is scanned in key order"));
+                let batches: Vec<_> = partitions_in_order(plan, task).try_collect().await.unwrap();
+                let rows = concat_batches(&batches[0].schema(), &batches).unwrap();
+                let columns = keys.iter().map(|k| SortColumn {
+                    values: rows.column_by_name(k).unwrap().clone(),
+                    options: None,
+                });
+                let order = lexsort_to_indices(&columns.collect::<Vec<_>>(), None).unwrap();
+                let sorted = order
+                    .values()
+                    .iter()
+                    .enumerate()
+                    .all(|(i, &j)| i == j as usize);
+                assert!(sorted, "{name}: {} rows out of key order", rows.num_rows());
+                assert_eq!(rows.num_rows(), 2400 * symbols.len(), "{name}");
+            }
+        });
+    }
+
+    #[test]
+    fn rewrites_hold_their_rows_in_order() {
+        use deltalake::arrow::array::Int64Array;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = DeltaStore::new(dir.path().to_str().unwrap(), DeltaOptions::default()).unwrap();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("k", DataType::Int64, true),
+            Field::new("v", DataType::Int64, true),
+        ]));
+        let n = 300_000;
+        // Keys in a scrambled order: a multiple of a number coprime to `n`, modulo `n`.
+        let keys = Int64Array::from_iter_values((0..n).map(|i| i * 7919 % n));
+        let batch =
+            RecordBatch::try_new(schema.clone(), vec![Arc::new(keys.clone()), Arc::new(keys)])
+                .unwrap();
+        let order = ["k".to_string()];
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            store
+                .create("t", batch, &CreateOptions::default())
+                .await
+                .unwrap();
+            // A budget of a few batches makes the sort spill.
+            let table = store.open("t").await.unwrap().unwrap();
+            assert!(table.rewrite_ordered(&order, Some(1 << 20)).await.unwrap());
+            let stored = stored(&store, "t").await;
+            let scan = stored
+                .scan_ordered(None, &Dnf::default(), 8192, &order)
+                .await
+                .unwrap();
+            let batches: Vec<RecordBatch> = scan.stream.try_collect().await.unwrap();
+            let keys: Vec<i64> = batches
+                .iter()
+                .flat_map(|b| {
+                    let k = b.column(0).as_any().downcast_ref::<Int64Array>().unwrap();
+                    k.values().to_vec()
+                })
+                .collect();
+            assert_eq!(keys, (0..n).collect::<Vec<_>>());
+        });
+    }
+
+    #[test]
+    fn files_with_equal_first_keys_are_ranked_by_the_other_keys() {
+        use deltalake::arrow::array::{Int64Array, StringArray};
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = DeltaStore::new(dir.path().to_str().unwrap(), DeltaOptions::default()).unwrap();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("k", DataType::Int64, true),
+            Field::new("s", DataType::Utf8, true),
+        ]));
+        // Rows of one `k`, split by `s` into two files committed in either order.
+        let batch = |symbols: std::ops::Range<usize>| {
+            let s = StringArray::from_iter_values(symbols.clone().map(|i| format!("s{i:03}")));
+            let k = Int64Array::from(vec![7; symbols.len()]);
+            RecordBatch::try_new(schema.clone(), vec![Arc::new(k), Arc::new(s)]).unwrap()
+        };
+        let order = ["k".to_string(), "s".to_string()];
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            for (name, first, second) in [("high", 500..1000, 0..500), ("low", 0..500, 500..1000)] {
+                store
+                    .create(name, batch(first), &CreateOptions::default())
+                    .await
+                    .unwrap();
+                let table = store.open(name).await.unwrap().unwrap();
+                table.append(batch(second)).await.unwrap();
+                let stored = stored(&store, name).await;
+                let scan = stored
+                    .scan_ordered(None, &Dnf::default(), 128, &order)
+                    .await
+                    .unwrap();
+                let batches: Vec<RecordBatch> = scan.stream.try_collect().await.unwrap();
+                let symbols: Vec<String> = batches
+                    .iter()
+                    .flat_map(|b| {
+                        let s = cast(b.column(1), &DataType::Utf8).unwrap();
+                        let s = s.as_any().downcast_ref::<StringArray>().unwrap();
+                        s.iter().map(|v| v.unwrap().to_string()).collect::<Vec<_>>()
+                    })
+                    .collect();
+                let expected: Vec<String> = (0..1000).map(|i| format!("s{i:03}")).collect();
+                assert_eq!(symbols, expected, "{name} first");
+            }
+        });
+    }
+
+    #[test]
+    fn files_are_ranked_only_by_columns_with_statistics() {
+        use deltalake::arrow::array::Int64Array;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = DeltaStore::new(dir.path().to_str().unwrap(), DeltaOptions::default()).unwrap();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("k", DataType::Int64, true),
+            Field::new("v", DataType::Int64, true),
+        ]));
+        let batch = |k: i64| {
+            let column = || Arc::new(Int64Array::from(vec![k])) as _;
+            RecordBatch::try_new(schema.clone(), vec![column(), column()]).unwrap()
+        };
+        let mut options = CreateOptions::default();
+        options.stats_columns = vec!["v".into()];
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            store.create("t", batch(2), &options).await.unwrap();
+            let table = store.open("t").await.unwrap().unwrap();
+            table.append(batch(1)).await.unwrap();
+            let stored = stored(&store, "t").await;
+            assert!(stored.ranks(&["k".into()]).unwrap().is_none());
+            let ranks = stored.ranks(&["v".into()]).unwrap().unwrap();
+            assert_eq!(
+                ranks.values().copied().collect::<HashSet<_>>(),
+                HashSet::from([0, 1])
+            );
+        });
+    }
+
+    #[test]
     fn window_scans_read_fewer_files() {
         use deltalake::arrow::array::Int64Array;
         use deltalake::datafusion::physical_plan::displayable;
@@ -1334,7 +2104,7 @@ mod tests {
             for dnf in [Dnf::default(), window] {
                 let provider = table.table_provider().await.unwrap();
                 let (frame, _) =
-                    scan_frame(provider, schema.clone(), &[], None, &dnf, 1024).unwrap();
+                    scan_frame(provider, schema.clone(), &[], None, &dnf, 1024, false).unwrap();
                 let plan = frame.create_physical_plan().await.unwrap();
                 let text = displayable(plan.as_ref()).indent(true).to_string();
                 files.push(text.matches(".parquet").count());

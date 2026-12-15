@@ -31,6 +31,8 @@ pub use lake::{Lake, LakeOptions, SelectedFeature};
 pub use lock::{LockError, LockGuard, TableLock};
 pub use predicate::{Dnf, Op, Term};
 pub use provider::FeatureTable;
+#[doc(hidden)]
+pub use sort::sorted_scans;
 pub use store::{MemoryStore, StoredTable, TableStore};
 #[doc(hidden)]
 pub use stream::live_streams;
