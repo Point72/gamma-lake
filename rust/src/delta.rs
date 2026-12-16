@@ -1,8 +1,8 @@
 //! Delta Lake tables for gamma-lake.
 //!
 //! [`DeltaStore`] keeps a lake's tables as Delta tables under a local directory or an object
-//! store URL, for use with [`Lake::open_with_store`](gamma_lake_core::Lake::open_with_store)
-//! and [`Lake::create_with_store`](gamma_lake_core::Lake::create_with_store).
+//! store URL, for use with [`Lake::open_with_store`](crate::Lake::open_with_store)
+//! and [`Lake::create_with_store`](crate::Lake::create_with_store).
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -49,17 +49,18 @@ use deltalake::parquet::file::properties::WriterProperties;
 use deltalake::protocol::{DeltaOperation, SaveMode};
 use deltalake::{DeltaTable, DeltaTableBuilder, DeltaTableError, Path as StorePath};
 use futures::{StreamExt, TryStreamExt};
-use gamma_lake_core::runtime::threads;
-use gamma_lake_core::store::{
-    before_first_commit, entangled, extends, segments, version_at, CreateOptions, StoredTable,
-    TableScan, TableStore, TableStream,
-};
-use gamma_lake_core::{Dnf, Error, Result};
 use serde_json::{json, Value};
 use url::Url;
 
+use crate::runtime::threads;
+use crate::store::{
+    before_first_commit, entangled, extends, segments, version_at, CreateOptions, StoredTable,
+    TableScan, TableStore, TableStream,
+};
+use crate::{Dnf, Error, Result};
+
 /// Options of a [`DeltaStore`]. Build them from their default and set the fields to change,
-/// as for [`LakeOptions`](gamma_lake_core::LakeOptions).
+/// as for [`LakeOptions`](crate::LakeOptions).
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct DeltaOptions {
@@ -129,7 +130,7 @@ fn scan_frame(
             ),
         ]);
     }
-    let ctx = gamma_lake_core::runtime::session_context(&overrides)?;
+    let ctx = crate::runtime::session_context(&overrides)?;
     let mut frame = ctx.read_table(provider)?.alias(relation)?;
     if !longs.is_empty() {
         let expressions = frame
@@ -1866,9 +1867,9 @@ mod tests {
     /// key order without a sort.
     #[test]
     fn tables_the_core_writes_scan_in_key_order_without_sorting() {
+        use crate::{AddOptions, Lake, LakeOptions, OverlapMode};
         use deltalake::arrow::array::{Float64Array, Int64Array, StringArray};
         use deltalake::arrow::compute::concat_batches;
-        use gamma_lake_core::{AddOptions, Lake, LakeOptions, OverlapMode};
 
         let dir = tempfile::TempDir::new().unwrap();
         let base = dir.path().to_str().unwrap();
@@ -1892,8 +1893,10 @@ mod tests {
             )
             .unwrap()
         };
-        let mut options = LakeOptions::default();
-        options.primary_sort_key = "ts".into();
+        let options = LakeOptions {
+            primary_sort_key: "ts".into(),
+            ..Default::default()
+        };
         let lake = Lake::create_with_store(Arc::new(store()), index.clone(), options).unwrap();
         let mut add = AddOptions::default();
         for days in [0..500, 500..1000, 1000..1500, 1500..2000] {
@@ -2051,8 +2054,9 @@ mod tests {
             let column = || Arc::new(Int64Array::from(vec![k])) as _;
             RecordBatch::try_new(schema.clone(), vec![column(), column()]).unwrap()
         };
-        let mut options = CreateOptions::default();
-        options.stats_columns = vec!["v".into()];
+        let options = CreateOptions {
+            stats_columns: vec!["v".into()],
+        };
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async {
             store.create("t", batch(2), &options).await.unwrap();
@@ -2070,9 +2074,9 @@ mod tests {
 
     #[test]
     fn window_scans_read_fewer_files() {
+        use crate::{Op, Term};
         use deltalake::arrow::array::Int64Array;
         use deltalake::datafusion::physical_plan::displayable;
-        use gamma_lake_core::{Op, Term};
 
         let dir = tempfile::TempDir::new().unwrap();
         let store = DeltaStore::new(dir.path().to_str().unwrap(), DeltaOptions::default()).unwrap();
@@ -2134,11 +2138,11 @@ mod tests {
 
     #[test]
     fn long_columns_read_and_write_as_the_types_0_2_recorded() {
+        use crate::{Op, Term};
         use deltalake::arrow::array::{
             ArrayRef, DurationMicrosecondArray, Float64Array, Int64Array, Time64NanosecondArray,
             TimestampMicrosecondArray, TimestampMillisecondArray,
         };
-        use gamma_lake_core::{Op, Term};
 
         let dir = tempfile::TempDir::new().unwrap();
         let store = DeltaStore::new(dir.path().to_str().unwrap(), DeltaOptions::default()).unwrap();
@@ -2310,13 +2314,13 @@ mod tests {
 
     #[test]
     fn a_lake_keeps_the_types_0_2_recorded_through_writes() {
+        use crate::{AddOptions, Lake, LakeOptions, OverlapMode};
         use deltalake::arrow::array::{
             ArrayRef, DurationMillisecondArray, Float64Array, Int64Array,
         };
         use deltalake::arrow::compute::concat_batches;
         use deltalake::arrow::record_batch::RecordBatchReader;
         use deltalake::operations::update_table_metadata::TableMetadataUpdate;
-        use gamma_lake_core::{AddOptions, Lake, LakeOptions, OverlapMode};
 
         // A record of `d` as a Polars `Duration("ms")`, as polars-io-tools writes it.
         const RECORDED_D: &str = "\n[cpl.mapping:begin]\neyJ2ZXJzaW9uIjogMSwgImNvbHVtbnMiOiB7ImQiOiB7ImR0eXBlIjogIkR1cmF0aW9uIiwgInVuaXQiOiAiTWlsbGlzZWNvbmRzIiwgInRpbWVfem9uZSI6IG51bGx9fX0=\n[cpl.mapping:end]";
@@ -2324,16 +2328,20 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let store = DeltaStore::new(dir.path().to_str().unwrap(), DeltaOptions::default()).unwrap();
         let store = Arc::new(store);
-        let mut options = LakeOptions::default();
-        options.primary_sort_key = "k".into();
-        options.validate = true;
+        let options = LakeOptions {
+            primary_sort_key: "k".into(),
+            validate: true,
+            ..Default::default()
+        };
         let index = Arc::new(Schema::new(vec![Field::new("k", DataType::Int64, true)]));
         let lake = Lake::create_with_store(store.clone(), index, options).unwrap();
         let add = |k: &[i64], name: &str, values: ArrayRef, overlap_mode| {
             let keys = Arc::new(Int64Array::from(k.to_vec())) as ArrayRef;
             let batch = RecordBatch::try_from_iter([("k", keys), (name, values)]).unwrap();
-            let mut options = AddOptions::default();
-            options.overlap_mode = overlap_mode;
+            let options = AddOptions {
+                overlap_mode,
+                ..Default::default()
+            };
             lake.add(vec![batch], &options).unwrap();
         };
         let ms =

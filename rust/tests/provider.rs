@@ -6,11 +6,11 @@ use std::sync::Arc;
 use datafusion::datasource::MemTable;
 use datafusion::physical_plan::displayable;
 use datafusion::prelude::SessionContext;
-use gamma_lake_core::arrow::array::{ArrayRef, AsArray, Float64Array, Int64Array, StringArray};
-use gamma_lake_core::arrow::compute::concat_batches;
-use gamma_lake_core::arrow::datatypes::{DataType, Field, Float64Type, Int64Type, Schema};
-use gamma_lake_core::arrow::record_batch::RecordBatch;
-use gamma_lake_core::{
+use gamma_lake::arrow::array::{ArrayRef, AsArray, Float64Array, Int64Array, StringArray};
+use gamma_lake::arrow::compute::concat_batches;
+use gamma_lake::arrow::datatypes::{DataType, Field, Float64Type, Int64Type, Schema};
+use gamma_lake::arrow::record_batch::RecordBatch;
+use gamma_lake::{
     AddOptions, BatchStream, Dnf, Error, FeatureTable, Lake, LakeOptions, MemoryStore, OverlapMode,
     SignalType,
 };
@@ -87,7 +87,7 @@ fn lake(validate: bool) -> Lake {
 }
 
 fn collect(stream: BatchStream) -> RecordBatch {
-    let schema = gamma_lake_core::arrow::record_batch::RecordBatchReader::schema(&stream);
+    let schema = gamma_lake::arrow::record_batch::RecordBatchReader::schema(&stream);
     let batches = stream.collect::<Result<Vec<_>, _>>().unwrap();
     concat_batches(&schema, &batches).unwrap()
 }
