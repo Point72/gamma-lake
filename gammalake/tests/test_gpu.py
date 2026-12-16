@@ -3,6 +3,7 @@
 import os
 
 import deltalake
+import numpy as np
 import polars as pl
 import pyarrow as pa
 import pytest
@@ -34,10 +35,16 @@ def metadata_row(path: str, name: str, like: str) -> None:
 def lake(tmp_path_factory) -> GammaFeatureLake:
     path = str(tmp_path_factory.mktemp("lake"))
     lake = GammaFeatureLake(base_path=path, enable_runtime_computed_features=True).initialize()
-    lake.add_features(frame(keys(range(1, 11), SYMBOLS), f1=1, f2=2, m=3, e1=4))
-    lake.add_features(frame(keys(range(11, 21), SYMBOLS), f1=1, f2=2, m=3, e1=4))
+    lake.add_features(frame(keys(range(1, 11), SYMBOLS), f1=1, f2=2, e1=4))
+    lake.add_features(frame(keys(range(11, 21), SYMBOLS), f1=1, f2=2, e1=4))
     lake.add_features(frame(keys(range(1, 16), SYMBOLS), g1=5))
+    lake.add_features(frame(keys(range(1, 21), SYMBOLS), m=3))
     lake.add_features(frame(keys(range(5, 9), "ab"), m=7), overlap_mode="merge")
+    # Merges keep rows in key order; tables merged by gamma-lake 0.2 or rewritten outside the lake may not.
+    addr = lake.feature_metadata_frame().filter(pl.col("feature_name") == "m").collect()["table_addr"][0]
+    stored = deltalake.DeltaTable(os.path.join(path, addr)).to_pyarrow_table()
+    shuffled = stored.take(pa.array(np.random.default_rng(0).permutation(stored.num_rows)))
+    deltalake.write_deltalake(os.path.join(path, addr), shuffled, mode="overwrite")
     lake.add_targets(frame(keys(range(1, 21), SYMBOLS), t=6))
     lake.add_as_of_features(frame(keys(range(1, 21, 3), SYMBOLS), a=8), params={"strategy": "backward"})
     lake.add_sparse_features(frame(keys(range(2, 21, 5), "b"), s=9))
