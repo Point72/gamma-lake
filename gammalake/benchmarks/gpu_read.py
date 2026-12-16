@@ -151,6 +151,8 @@ def main() -> None:
     parser.add_argument("--cpu-only", action="store_true")
     parser.add_argument("--out", help="write the results as JSON here")
     args = parser.parse_args()
+    # Without GPUDirect Storage, KvikIO falls back to POSIX reads anyway; compatibility mode does so without cuFile warnings.
+    os.environ.setdefault("KVIKIO_COMPAT_MODE", "ON")
 
     results = {"startup": startup() if not args.cpu_only else None, "threads": os.environ.get("GAMMA_LAKE_THREADS"), "cases": []}
     for case in args.cases:
