@@ -48,6 +48,8 @@ dependencies = [
 # DataFusion SQL over feature tables. The major version must match the DataFusion that
 # gamma-lake is built with (through deltalake).
 datafusion = ["datafusion>=55,<56"]
+# The cuDF read engine, gammalake.gpu.read_cudf. It needs deltalake to list each table's files.
+gpu = ["cudf-cu12", "deltalake"]
 develop = [
     "asv",
     "boto3",
