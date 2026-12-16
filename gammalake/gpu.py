@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlparse
@@ -107,21 +108,22 @@ class _Table:
         """The ``keys`` and ``columns`` of the rows within the bounds, sorted by ``keys``."""
         cudf = _cudf()
         wanted = list(dict.fromkeys([*keys, self.key, *columns]))
-        groups: list[tuple[tuple[str, ...], list[str], list[list[int]]]] = []
+        groups: list[tuple[pa.Schema, list[str], list[list[int]]]] = []
         for path, size in self.files:
             footer, arrow = _footer(path, size)
-            present = tuple(c for c in wanted if c in arrow.names)
             row_groups = self._row_groups(footer, arrow)
             if not row_groups:
                 continue
-            if groups and groups[-1][0] == present:
+            # cuDF 26.10 can segfault reading files with mismatched schemas (allow_mismatched_pq_schemas), so
+            # consecutive files are read together only when their schemas match.
+            if groups and groups[-1][0] == arrow:
                 groups[-1][1].append(path)
                 groups[-1][2].append(row_groups)
             else:
-                groups.append((present, [path], [row_groups]))
+                groups.append((arrow, [path], [row_groups]))
         frames = []
-        for present, paths, row_groups in groups:
-            frame = cudf.read_parquet(paths, columns=list(present), row_groups=row_groups, allow_mismatched_pq_schemas=True)
+        for arrow, paths, row_groups in groups:
+            frame = cudf.read_parquet(paths, columns=[c for c in wanted if c in arrow.names], row_groups=row_groups)
             frames.append(_with_nulls(frame, wanted, self.schema))
         frame = cudf.concat(frames, ignore_index=True) if frames else _with_nulls(cudf.DataFrame(), wanted, self.schema)
         if self.bounds and len(frame):
@@ -167,23 +169,11 @@ def _with_nulls(frame: cudf.DataFrame, columns: list[str], schema: pa.Schema) ->
 
 
 def _is_sorted(frame: cudf.DataFrame, keys: list[str]) -> bool:
-    """Whether the rows of ``frame`` are in ascending order of ``keys``."""
-    if len(frame) < 2:
-        return True
-    tied = None
-    for key in keys:
-        column = frame[key]
-        if column.null_count:
-            return False
-        after, before = column.iloc[1:].reset_index(drop=True), column.iloc[:-1].reset_index(drop=True)
-        descending = after < before
-        if (descending if tied is None else descending & tied).any():
-            return False
-        equal = after == before
-        tied = equal if tied is None else tied & equal
-        if not tied.any():
-            return True
-    return True
+    """Whether the rows of ``frame`` are in ascending order of ``keys``, nulls first."""
+    import pylibcudf as plc
+
+    table = plc.Table([frame[key]._column.plc_column for key in keys])
+    return plc.sorting.is_sorted(table, [plc.types.Order.ASCENDING] * len(keys), [plc.types.NullOrder.BEFORE] * len(keys))
 
 
 def _pad(frame: cudf.DataFrame, rows: int) -> cudf.DataFrame:
@@ -262,7 +252,6 @@ def read_cudf(
     if native._validate:
         return cudf.DataFrame.from_arrow(pa.RecordBatchReader.from_stream(native.read_arrow(features, targets, start, end)).read_all())
     rows: list[Row] = [tuple(row) for row in native._lake.resolve(features, targets)]
-    schema = native.read_schema(features, targets)
     keys, key = native.sort_keys, native.primary_sort_key
     location = _local(native.location)
     bounds = [(op, value) for _, op, value in native._window(start, end)[0]]
@@ -274,21 +263,24 @@ def read_cudf(
             by_table.setdefault(row[1], []).append(row[0])
         else:
             fallback.append(row)
-    tables = {addr: _Table(os.path.join(location, addr), key, bounds) for addr in by_table}
-    for addr, table in tables.items():
-        if table.deletion_vectors:
-            fallback.extend(row for row in rows if row[1] == addr and row[2] in _DENSE)
-    index_table = _Table(os.path.join(location, index_path or default_index), key, bounds)
+    # Planning the read schema in the core and replaying Delta logs release the GIL, so they run concurrently.
+    with ThreadPoolExecutor(min(32, len(by_table) + 2)) as pool:
+        schema = pool.submit(native.read_schema, features, targets)
+        opened = {addr: pool.submit(_Table, os.path.join(location, addr), key, bounds) for addr in by_table}
+        index_table = _Table(os.path.join(location, index_path or default_index), key, bounds)
+        tables = {addr: table.result() for addr, table in opened.items()}
+        schema = schema.result()
     if index_table.deletion_vectors:
-        index = native.index(start, end).sort(keys)
-        index = cudf.DataFrame.from_arrow(index.to_arrow())
+        index = cudf.DataFrame.from_arrow(native.index(start, end).sort(keys).to_arrow())
     else:
         index = index_table.read([], keys)
 
     frames = [index]
     columns: dict[str, int] = dict.fromkeys(keys, 0)
     for addr, names in by_table.items():
-        if not tables[addr].deletion_vectors:
+        if tables[addr].deletion_vectors:
+            fallback.extend(row for row in rows if row[1] == addr and row[2] in _DENSE)
+        else:
             columns.update(dict.fromkeys(names, len(frames)))
             frames.append(tables[addr].read(names, keys)[names])
     if fallback:
