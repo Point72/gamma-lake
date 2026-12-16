@@ -472,11 +472,12 @@ class NativeLake:
             memory_limit=memory_limit,
             transaction_log_path=transaction_log_path,
         )
-        self._init(lake, runtime_computed_features)
+        self._init(lake, runtime_computed_features, validate)
 
-    def _init(self, lake, runtime_computed_features: bool) -> None:
+    def _init(self, lake, runtime_computed_features: bool, validate: bool = False) -> None:
         self._lake = lake
         self._runtime_computed_features = runtime_computed_features
+        self._validate = validate
         self._index_schema = _schema(lake.index_schema)
 
     @classmethod
@@ -487,7 +488,7 @@ class NativeLake:
         """
         self = cls.__new__(cls)
         runtime_computed_features = options.pop("runtime_computed_features", False)
-        self._init(_native.Lake(base_path, index_schema=index_schema, **options), runtime_computed_features)
+        self._init(_native.Lake(base_path, index_schema=index_schema, **options), runtime_computed_features, options.get("validate", False))
         return self
 
     @property
