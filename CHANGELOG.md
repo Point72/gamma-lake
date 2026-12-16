@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+* [feature] Add read-time dataset snapshots: `GammaFeatureLake.snapshot()`, `read(snapshot)`, `read(..., return_snapshot=True)` and JSON-serialisable `DatasetSnapshot` pin the Delta versions of the index, metadata and every data table so a read can be reproduced exactly after later merges, appends, padding, index writes or consolidation.
+* [feature] Add non-destructive time travel with `read(..., as_of=datetime)`, matching `restore_to_timestamp` without modifying the lake.
+* [feature] Add `GammaFeatureLake.verify()` to check that a snapshot's pinned versions (and optionally its data fingerprint) are still readable, and named snapshots via `freeze()`, `get_snapshot()` and a lazily created `snapshots` system table.
+* [feature] Add optional `FrameIO.table_version()` for resolving latest and as-of Delta versions.
+
 ## 0.2.0 (09-22-26)
 * [cleanup] Remove unused validation types and stale status scaffolding.
 * [feature] Use `polars-io-tools` for native LazyFrame Delta writes.

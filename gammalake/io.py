@@ -110,6 +110,18 @@ class FrameIO(ABC):
         """
         raise NotImplementedError
 
+    def table_version(self, target: str, as_of: datetime | None = None) -> int:
+        """Return the latest Delta version of ``target``, or the last version committed at or before ``as_of``.
+
+        Implementations used for snapshot reads must also accept an integer ``version`` keyword in :meth:`scan_delta`.
+
+        Args:
+            target: Path of the Delta table.
+            as_of: Optional timezone-aware cutoff.
+
+        """
+        raise NotImplementedError
+
 
 class PolarsIO(FrameIO):
     """An implementation of FrameIO using polars-io-tools Delta I/O."""
@@ -130,6 +142,19 @@ class PolarsIO(FrameIO):
     def restore_to_timestamp(self, target: str, timestamp: datetime) -> None:
         """Restore a Delta table to ``timestamp`` using deltalake."""
         DeltaTable(target).restore(timestamp)
+
+    def table_version(self, target: str, as_of: datetime | None = None) -> int:
+        """Resolve a Delta version with deltalake, using the same timestamp semantics as ``restore``."""
+        table = DeltaTable(target)
+        if as_of is None:
+            return table.version()
+        table.load_as_version(as_of)
+        resolved = table.version()
+        # deltalake clamps cutoffs before the earliest retained commit to that commit; treat that as "no version".
+        committed_ms = next((entry["timestamp"] for entry in DeltaTable(target).history() if entry["version"] == resolved), None)
+        if committed_ms is not None and committed_ms > as_of.timestamp() * 1000:
+            raise ValueError(f"{target} has no commit at or before {as_of.isoformat()}")
+        return resolved
 
     def annotate_table(self, table_addr: str, annotations: pl.DataFrame) -> None:
         """Persist comments and tags in Delta column metadata for one table."""

@@ -131,6 +131,22 @@ class TestGammaFeatureLake(GammaFeatureLakeTestsMixin):
         fs = GammaFeatureLake(base_path=str(tmp_path), run_on_ray_cluster=use_ray_cluster).initialize()
         self._test_add_index_rows(fs, use_remote_data=use_remote_data)
 
+    @pytest.mark.parametrize("use_ray_cluster", [True, False])
+    def test_snapshot_reproduces_read_after_mutations(self, use_ray_cluster, tmp_path):
+        fs = GammaFeatureLake(base_path=str(tmp_path), run_on_ray_cluster=use_ray_cluster).initialize()
+        self._test_snapshot_reproduces_read_after_mutations(fs)
+
+    @pytest.mark.parametrize("use_ray_cluster", [True, False])
+    def test_snapshot_as_of_matches_restore(self, use_ray_cluster, tmp_path):
+        fs = GammaFeatureLake(base_path=str(tmp_path / "lake"), run_on_ray_cluster=use_ray_cluster).initialize()
+        self._test_snapshot_as_of_matches_restore(fs, tmp_path)
+
+    def test_snapshot_taken_locally_reads_identically_on_ray(self, fs):
+        features, targets = self._build_snapshot_lake(fs)
+        original, snapshot = fs.read(features, targets, return_snapshot=True)
+        self._mutate_snapshot_lake(fs)
+        assert_frame_equal(fs.model_copy(update={"run_on_ray_cluster": True}).read(snapshot), original)
+
     @pytest.mark.parametrize("overlap_mode", ["copy", "merge"])
     def test_parametrized_overlap_modes_read_correctness(self, overlap_mode, fs):
         self._test_parametrized_overlap_modes_read_correctness(fs, overlap_mode=overlap_mode)
@@ -793,3 +809,59 @@ def test_add_features_single_commit_per_metadata_table(tmp_path):
         metadata_paths = [call.args[1] for call in mock_write.call_args_list if call.args[1] in (fs.table_metadata, fs.feature_metadata)]
         assert metadata_paths.count(fs.table_metadata) == 1
         assert metadata_paths.count(fs.feature_metadata) == 1
+
+
+def test_snapshots_on_pre_existing_lake(tmp_path):
+    """Lakes written before snapshots existed need no migration: no system table or schema changes are required."""
+    days = [datetime(2020, 1, d, tzinfo=UTC) for d in (1, 2, 3)]
+    writer = GammaFeatureLake(base_path=str(tmp_path)).initialize()
+    writer.add_features(pl.DataFrame({"timestamp": days, "symbol": ["A"] * 3, "f": [1.0, 2.0, 3.0]}))
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
+        ["index", "feature_metadata", "table_metadata", writer.feature_metadata_frame().collect()["table_addr"][0]]
+    )
+    assert writer.feature_metadata_frame().collect_schema().names() == [
+        "feature_name",
+        "version",
+        "table_addr",
+        "owner",
+        "signal_type",
+        "feature_params",
+    ]
+
+    # Columns added to feature_metadata by future versions are carried through but not required.
+    extra = (
+        writer.feature_metadata_frame().collect().with_columns(version=pl.lit(1, dtype=pl.Int64), created_at=pl.lit(datetime(2020, 1, 4, tzinfo=UTC)))
+    )
+    writer.io.write_delta(extra, writer.feature_metadata, mode="append", delta_write_options={"schema_mode": "merge"})
+
+    reopened = GammaFeatureLake(base_path=str(tmp_path))
+    df, snapshot = reopened.read(["f"], return_snapshot=True)
+    assert df["f"].to_list() == [1.0, 2.0, 3.0] and snapshot.features[0].version == 1
+    assert_frame_equal(reopened.read(snapshot), df)
+    assert not reopened.io.is_deltatable(reopened.snapshots)
+    reopened.freeze("first", snapshot)
+    assert reopened.io.is_deltatable(reopened.snapshots)
+    reopened.add_features(pl.DataFrame({"timestamp": days[3:] + [datetime(2020, 1, 4, tzinfo=UTC)], "symbol": ["A"], "f": [4.0]}))
+    assert_frame_equal(reopened.read(reopened.get_snapshot("first")), df)
+
+
+def test_snapshot_requires_versioned_frame_io(tmp_path):
+    """Custom FrameIO backends keep working for plain reads; snapshots need ``table_version``."""
+
+    class LegacyIO(PolarsIO):
+        table_version = FrameIO.table_version
+
+    fs = GammaFeatureLake(base_path=str(tmp_path), io=LegacyIO()).initialize()
+    fs.add_features(generate_test_data(n_features=1, n_symbols=1, n_days=3))
+    assert fs.read(["feature_0"]).height == 3
+    with pytest.raises(NotImplementedError):
+        fs.read(["feature_0"], return_snapshot=True)
+
+
+def test_polars_io_table_version(tmp_path):
+    fs = GammaFeatureLake(base_path=str(tmp_path)).initialize()
+    assert fs.io.table_version(fs.index) == 0
+    before = datetime.now(UTC)
+    fs.add_index_rows(pl.DataFrame({"timestamp": [datetime(2020, 1, 1, tzinfo=UTC)], "symbol": ["A"]}))
+    assert fs.io.table_version(fs.index) == 1
+    assert fs.io.table_version(fs.index, before) == 0

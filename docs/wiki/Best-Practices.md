@@ -27,6 +27,15 @@ meta = lake.feature_metadata_frame().filter(pl.col("version") == 1).collect()
 result = lake.read(meta)
 ```
 
+A metadata version pins which table a feature is read from, not the rows in it: merge-mode writes, index writes and
+alignment padding can still change what this read returns. To freeze the data a model was trained on, take a
+[dataset snapshot](Dataset-Snapshots):
+
+```python
+df, snapshot = lake.read(meta, return_snapshot=True)
+lake.read(snapshot)  # identical to df, even after later writes
+```
+
 ______________________________________________________________________
 
 ## Batch Writes to Minimise Index Work

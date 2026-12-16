@@ -8,6 +8,8 @@ remain backend agnostic.
 from __future__ import annotations
 
 import inspect
+import json
+import shutil
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -18,10 +20,12 @@ import polars as pl
 import pyarrow as pa
 import pytest
 from ccflow import ArrowSchema
+from deltalake import DeltaTable
 from packaging import version
 from polars.testing import assert_frame_equal
 
 from gammalake import (
+    DatasetSnapshot,
     GammaFeatureLake,
     MissingFeaturesException,
     MissingOrMisregisteredSignalsException,
@@ -3395,3 +3399,190 @@ class GammaFeatureLakeTestsMixin:
 
         assert_frame_equal(feature_metadata_before, fs.feature_metadata_frame().collect())
         assert fs.consolidate_feature_groups([f"feature_{i}" for i in range(6)]) is not None
+
+    # ------------------------------------------------------------------
+    # Dataset snapshots
+    # ------------------------------------------------------------------
+
+    _SNAPSHOT_START = datetime(2020, 6, 20, tzinfo=UTC)
+
+    def _build_snapshot_lake(self, fs: GammaFeatureLake) -> tuple[list[str], list[str]]:
+        """Write one table of every signal type; return (features, targets) to read."""
+        fs.enable_runtime_computed_features = True
+        df = clean(generate_test_data(n_features=3, n_symbols=3, n_days=10, start_date=self._SNAPSHOT_START), fs.sort_keys)
+        fs.add_features(df)
+        fs.add_targets(df.select(fs.sort_keys + [pl.col("feature_0").alias("target_0")]))
+        events = df.filter(pl.col("symbol") != "Symbol_1").gather_every(3).select(fs.sort_keys + [pl.col("feature_1").alias("event")])
+        fs.add_as_of_features(events, params={"strategy": "backward"})
+        fs.add_sparse_features(events.rename({"event": "sparse_event"}))
+        fs.add_runtime_computed_features([(pl.col("feature_0") + pl.col("event")).alias("runtime_sum")])
+        return ["feature_0", "feature_1", "feature_2", "event", "sparse_event", "runtime_sum"], ["target_0"]
+
+    def _mutate_snapshot_lake(self, fs: GammaFeatureLake) -> None:
+        """Every write path that changes what a latest-version read returns for existing feature versions."""
+        day = lambda n: self._SNAPSHOT_START + timedelta(days=n)
+        overwrite = pl.DataFrame({"timestamp": [day(2), day(3)], "symbol": ["Symbol_0"] * 2})
+        fs.add_features(
+            pl.DataFrame({"timestamp": [day(4), day(32)], "symbol": ["Symbol_0"] * 2, "feature_2": [-6.0, -7.0]}), overlap_mode="merge"
+        )  # in-range merge plus append
+        fs.add_features(overwrite.with_columns(feature_0=pl.lit(-1.0)), overlap_mode="merge")
+        fs.add_features(overwrite.with_columns(feature_1=pl.lit(-2.0)), overlap_mode="copy")
+        fs.add_targets(overwrite.with_columns(target_0=pl.lit(-3.0)), overlap_mode="merge")
+        fs.add_as_of_features(overwrite.with_columns(event=pl.lit(-4.0)), params={"strategy": "backward"}, overlap_mode="merge")
+        fs.add_sparse_features(overwrite.with_columns(sparse_event=pl.lit(-5.0)), overlap_mode="merge")
+        # A new in-range symbol pads dense tables; later days extend the index.
+        fs.add_index_rows(pl.DataFrame({"timestamp": [day(4), day(5)], "symbol": ["Symbol_9"] * 2}))
+        fs.add_index_rows(pl.DataFrame({"timestamp": [day(30), day(31)], "symbol": ["Symbol_0"] * 2}))
+        fs.consolidate_feature_groups(["feature_0", "feature_2"])
+
+    def _test_snapshot_pins_data_not_just_versions(self, fs: GammaFeatureLake):
+        """A pinned feature_metadata version alone does not pin data; a snapshot does."""
+        days = [datetime(2020, 1, d, tzinfo=UTC) for d in (1, 2, 3)]
+        fs.add_features(pl.DataFrame({"timestamp": days, "symbol": ["A"] * 3, "f": [1.0] * 3}))
+        version_zero = fs.feature_metadata_frame().collect()
+        original, snapshot = fs.read(version_zero, return_snapshot=True)
+
+        fs.add_features(pl.DataFrame({"timestamp": days[:1], "symbol": ["A"], "f": [9.0]}), overlap_mode="merge")
+        fs.add_index_rows(pl.DataFrame({"timestamp": [datetime(2020, 1, d, tzinfo=UTC) for d in (4, 5)], "symbol": ["A"] * 2}))
+
+        assert fs.read(version_zero)["f"].to_list() == [9.0, 1.0, 1.0, None, None]
+        assert_frame_equal(fs.read(snapshot), original)
+        assert_frame_equal(fs.read(snapshot, materialized=False).collect(), original)
+
+    def _test_snapshot_reproduces_read_after_mutations(self, fs: GammaFeatureLake):
+        """read(snapshot) is bit-for-bit stable across every signal type and write path."""
+        features, targets = self._build_snapshot_lake(fs)
+        start, end = self._SNAPSHOT_START + timedelta(days=2), self._SNAPSHOT_START + timedelta(days=8)
+        original, snapshot = fs.read(features, targets, start=start, end=end, return_snapshot=True)
+        assert_frame_equal(original, fs.read(features, targets, start=start, end=end), check_column_order=False)
+        unbounded = fs.snapshot(features, targets)
+        unbounded_original = fs.read(unbounded)
+
+        self._mutate_snapshot_lake(fs)
+
+        assert not fs.read(features, targets, start=start, end=end).equals(original)
+        assert_frame_equal(fs.read(snapshot), original)
+        assert_frame_equal(fs.read(DatasetSnapshot.from_json(snapshot.to_json())), original)
+        assert_frame_equal(fs.read(unbounded), unbounded_original)
+        assert fs.verify(snapshot.with_fingerprint(original), deep=True)
+
+    def _test_snapshot_metadata(self, fs: GammaFeatureLake):
+        """Snapshots capture resolved versions, runtime roots and dtypes without reading feature data."""
+        fs.enable_runtime_computed_features = True
+        fs.add_features(clean(generate_test_data(n_features=2, n_symbols=2, n_days=5), fs.sort_keys))
+        fs.add_runtime_computed_features([(pl.col("feature_0") * 2).alias("double")])
+        snapshot = fs.snapshot(["double"])
+
+        assert snapshot.feature_names == ["double", "feature_0"]
+        assert snapshot.sort_keys == fs.sort_keys and snapshot.primary_sort_key == fs.primary_sort_key
+        runtime, root = snapshot.features
+        assert (runtime.table_version, runtime.dtype, runtime.signal_type) == (None, None, "runtime_computed")
+        assert (root.table_version, root.dtype) == (0, "Float64")
+        assert snapshot.table_versions() == {root.table_addr: 0}
+        assert snapshot.index_version >= 0 and snapshot.feature_metadata_version >= 1
+        assert fs.read(snapshot).columns == ["double", "feature_0", *fs.sort_keys]
+
+        with pytest.raises(MissingFeaturesException):
+            fs.snapshot(["missing"])
+        with pytest.raises(MissingOrMisregisteredSignalsException):
+            fs.snapshot(["feature_0"], ["feature_1"])
+        with pytest.raises(ValueError, match="timezone-aware"):
+            fs.snapshot(["feature_0"], as_of=datetime(2020, 1, 1))
+        with pytest.raises(ValueError, match="no Delta version"):
+            fs.snapshot(["feature_0"], as_of=datetime(2000, 1, 1, tzinfo=UTC))
+        with pytest.raises(ValueError, match="sort keys"):
+            fs.read(snapshot.model_copy(update={"sort_keys": ["timestamp"]}))
+
+    def _test_snapshot_json_round_trip(self, fs: GammaFeatureLake):
+        """Snapshots, including typed bounds and fingerprints, survive JSON and dict round trips."""
+        fs.add_features(clean(generate_test_data(n_features=1, n_symbols=2, n_days=5), fs.sort_keys))
+        for start, end in [(None, None), (self._SNAPSHOT_START, datetime(2020, 6, 23, tzinfo=UTC)), (1, 2.5), ("a", Decimal("1.5"))]:
+            snapshot = fs.snapshot(["feature_0"], start=start, end=end)
+            restored = DatasetSnapshot.from_json(snapshot.to_json())
+            assert restored == snapshot
+            assert (type(restored.start), type(restored.end)) == (type(start), type(end))
+            assert DatasetSnapshot.from_dict(json.loads(json.dumps(snapshot.to_dict()))) == snapshot
+
+        df, snapshot = fs.read(["feature_0"], return_snapshot=True)
+        fingerprinted = snapshot.with_fingerprint(df)
+        assert DatasetSnapshot.from_json(fingerprinted.to_json()) == fingerprinted
+        assert fingerprinted.fingerprint.row_count == df.height
+        assert fingerprinted.snapshot_id == snapshot.snapshot_id
+        assert fs.snapshot(["feature_0"]).snapshot_id != snapshot.snapshot_id
+        with pytest.raises(ValueError, match="bounds"):
+            fs.snapshot(["feature_0"], start=object())
+
+    def _test_snapshot_as_of_matches_restore(self, fs: GammaFeatureLake, tmp_path):
+        """read(as_of=t) equals restore_to_timestamp(t) on a copy, and leaves the lake untouched."""
+        features, targets = self._build_snapshot_lake(fs)
+        before = fs.read(features, targets)
+        time.sleep(1.5)
+        cutoff = datetime.now(UTC)
+        time.sleep(1.5)
+        self._mutate_snapshot_lake(fs)
+        latest = fs.read(features, targets)
+
+        copy_path = tmp_path / "restored"
+        shutil.copytree(fs.base_path, copy_path)
+        restored = fs.model_copy(update={"base_path": str(copy_path)}).restore_to_timestamp(cutoff)
+
+        as_of, snapshot = fs.read(features, targets, as_of=cutoff, return_snapshot=True)
+        assert snapshot.as_of == cutoff
+        assert_frame_equal(as_of, restored.read(features, targets), check_column_order=False)
+        assert_frame_equal(as_of, before, check_column_order=False)
+        assert_frame_equal(fs.read(features, targets), latest, check_column_order=False)
+        metadata = fs.feature_metadata_frame().collect().filter(pl.col("feature_name").is_in(["feature_0", "feature_1"]) & (pl.col("version") == 0))
+        assert_frame_equal(
+            fs.read(metadata, as_of=cutoff), before.select(metadata["feature_name"].to_list() + fs.sort_keys), check_column_order=False
+        )
+
+    def _test_snapshot_verify(self, fs: GammaFeatureLake):
+        """verify() reports unloadable versions, vacuumed files and fingerprint drift."""
+        fs.add_features(clean(generate_test_data(n_features=1, n_symbols=2, n_days=5), fs.sort_keys))
+        df, snapshot = fs.read(["feature_0"], return_snapshot=True)
+        snapshot = snapshot.with_fingerprint(df)
+        assert fs.verify(snapshot) and fs.verify(snapshot, deep=True)
+
+        bad_version = fs.verify(snapshot.model_copy(update={"index_version": 99}))
+        assert not bad_version and fs.index in bad_version.errors
+        tampered = snapshot.model_copy(update={"fingerprint": snapshot.fingerprint.model_copy(update={"hash": "0"})})
+        assert fs.verify(tampered) and not fs.verify(tampered, deep=True)
+        drifted = snapshot.model_copy(update={"features": [snapshot.features[0].model_copy(update={"dtype": "Int8"})]})
+        assert not fs.verify(drifted)
+
+        fs.add_features(df.with_columns(feature_0=pl.lit(0.0)), overlap_mode="merge")
+        DeltaTable(fs.get_path(snapshot.features[0].table_addr)).vacuum(retention_hours=0, enforce_retention_duration=False, dry_run=False)
+        assert fs.verify(snapshot)
+        vacuumed = fs.verify(snapshot, deep=True)
+        assert not vacuumed and "data" in vacuumed.errors
+
+    def _test_freeze_and_get_snapshot(self, fs: GammaFeatureLake):
+        """Named snapshots persist in a lazily created system table."""
+        fs.add_features(clean(generate_test_data(n_features=1, n_symbols=2, n_days=5), fs.sort_keys))
+        assert not fs.io.is_deltatable(fs.snapshots)
+        assert fs.snapshots_frame().collect().is_empty()
+        with pytest.raises(KeyError):
+            fs.get_snapshot("model-a")
+
+        df, snapshot = fs.read(["feature_0"], return_snapshot=True)
+        assert fs.freeze("model-a", snapshot) == snapshot
+        assert fs.get_snapshot("model-a") == snapshot
+        assert fs.get_snapshot(snapshot.snapshot_id) == snapshot
+        with pytest.raises(ValueError, match="already exists"):
+            fs.freeze("model-a", fs.snapshot(["feature_0"]))
+
+        fs.add_features(df.with_columns(feature_0=pl.lit(0.0)), overlap_mode="merge")
+        assert_frame_equal(fs.read(GammaFeatureLake(base_path=fs.base_path).get_snapshot("model-a")), df)
+        assert fs.snapshots_frame().collect()["name"].to_list() == ["model-a"]
+
+    def _test_snapshot_reads_are_read_only(self, fs: GammaFeatureLake):
+        """The pinned IO used for snapshot reads refuses writes and unpinned tables."""
+        fs.add_features(clean(generate_test_data(n_features=1, n_symbols=2, n_days=5), fs.sort_keys))
+        pinned = fs._pinned({fs.index: 0})
+        with pytest.raises(KeyError, match="not pinned"):
+            pinned.feature_metadata_frame()
+        assert pinned.index_frame().collect().is_empty()
+        with pytest.raises(PermissionError):
+            pinned.io.write_delta(pl.DataFrame({"timestamp": [self._SNAPSHOT_START], "symbol": ["X"]}), fs.index, mode="append")
+        with pytest.raises(PermissionError):
+            pinned.io.merge_delta(pl.DataFrame(), fs.index, on=fs.sort_keys)

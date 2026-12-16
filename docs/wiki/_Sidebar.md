@@ -14,6 +14,7 @@ Notes for editors:
 - [Installation](Installation)
 - [Performance](Performance)
 - [Best Practices](Best-Practices)
+- [Dataset Snapshots](Dataset-Snapshots)
 - [API Reference](API-Reference)
 - [Examples](Examples)
 
