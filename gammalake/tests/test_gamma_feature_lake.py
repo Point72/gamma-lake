@@ -1,3 +1,6 @@
+import json
+import shutil
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
@@ -11,7 +14,7 @@ from polars.testing import assert_frame_equal
 from polars_io_tools import pushdown_combine as original_pushdown_combine
 from pydantic import ValidationError
 
-from gammalake import GammaFeatureLake
+from gammalake import WRITE_ID_COMMIT_KEY, GammaFeatureLake
 from gammalake.abstract import BaseFeatureLake
 from gammalake.gamma_feature_lake import write_metadata
 from gammalake.io import FrameIO, PolarsIO
@@ -130,6 +133,27 @@ class TestGammaFeatureLake(GammaFeatureLakeTestsMixin):
     def test_add_index_rows(self, use_remote_data, use_ray_cluster, tmp_path):
         fs = GammaFeatureLake(base_path=str(tmp_path), run_on_ray_cluster=use_ray_cluster).initialize()
         self._test_add_index_rows(fs, use_remote_data=use_remote_data)
+
+    @pytest.mark.parametrize("use_remote_data,use_ray_cluster", [(True, True), (False, True), (False, False)])
+    def test_lineage_one_row_per_write(self, use_remote_data, use_ray_cluster, tmp_path):
+        fs = GammaFeatureLake(base_path=str(tmp_path), run_on_ray_cluster=use_ray_cluster).initialize()
+        self._test_lineage_one_row_per_write(fs, use_remote_data=use_remote_data)
+        if use_ray_cluster:
+            assert all(json.loads(run)["ray_job_id"] for run in fs.lineage()["run"])
+
+    @pytest.mark.parametrize("use_ray_cluster", [True, False])
+    def test_lineage_commits_carry_write_id(self, use_ray_cluster, tmp_path):
+        fs = GammaFeatureLake(base_path=str(tmp_path), run_on_ray_cluster=use_ray_cluster).initialize()
+        self._test_lineage_commits_carry_write_id(fs)
+
+    @pytest.mark.parametrize("use_ray_cluster", [True, False])
+    def test_failed_write_leaves_no_lineage(self, use_ray_cluster, tmp_path):
+        fs = GammaFeatureLake(base_path=str(tmp_path), run_on_ray_cluster=use_ray_cluster).initialize()
+        fs.add_features(self._lineage_frame(range(1, 4), f=1.0))
+        with pytest.raises(Exception):  # noqa: B017 - the Delta schema error type differs between local and Ray execution
+            fs.add_features(self._lineage_frame(range(4, 6), f="not a float"))
+        assert fs.lineage().height == 1
+        assert fs.feature_metadata_frame().collect().height == 1
 
     @pytest.mark.parametrize("overlap_mode", ["copy", "merge"])
     def test_parametrized_overlap_modes_read_correctness(self, overlap_mode, fs):
@@ -793,3 +817,122 @@ def test_add_features_single_commit_per_metadata_table(tmp_path):
         metadata_paths = [call.args[1] for call in mock_write.call_args_list if call.args[1] in (fs.table_metadata, fs.feature_metadata)]
         assert metadata_paths.count(fs.table_metadata) == 1
         assert metadata_paths.count(fs.feature_metadata) == 1
+
+
+def _lineage_frame(days, **columns) -> pl.DataFrame:
+    return GammaFeatureLakeTestsMixin._lineage_frame(days, **columns)
+
+
+def test_failed_metadata_writes_leave_no_lineage(tmp_path):
+    """Failures in the data, index or metadata steps must not publish a lineage row."""
+    fs = GammaFeatureLake(base_path=str(tmp_path), run_on_ray_cluster=False).initialize()
+    df = generate_test_data(n_features=2, n_symbols=3, n_days=5)
+
+    with (
+        patch("gammalake.gamma_feature_lake.update_index", side_effect=RuntimeError("simulated index failure")),
+        pytest.raises(RuntimeError, match="simulated index failure"),
+    ):
+        fs.add_features(df)
+    assert fs.lineage().is_empty()
+
+    real_write_delta = fs.io.write_delta
+
+    def fail_on(path):
+        def write_delta(frame, target, **kwargs):
+            if target == path:
+                raise RuntimeError(f"simulated failure writing {path}")
+            return real_write_delta(frame, target, **kwargs)
+
+        return write_delta
+
+    for path in (fs.table_metadata, fs.feature_metadata):
+        with patch.object(fs.io, "write_delta", side_effect=fail_on(path)), pytest.raises(RuntimeError, match="simulated"):
+            fs.add_features(df)
+        assert fs.lineage().is_empty()
+
+    fs.add_features(df)
+    fs.add_features(_lineage_frame(range(1, 4), other=1.0))
+    assert fs.lineage().height == 2
+    with patch.object(fs.io, "write_delta", side_effect=fail_on(fs.feature_metadata)), pytest.raises(RuntimeError, match="simulated"):
+        fs.consolidate_feature_groups(["feature_0", "other"])
+    assert fs.lineage().height == 2
+
+
+def _make_pre_lineage_lake(path: str) -> GammaFeatureLake:
+    """Build a lake in the on-disk layout used before lineage: no lineage table and no write_id/created_at columns."""
+    fs = GammaFeatureLake(base_path=path, run_on_ray_cluster=False).initialize()
+    fs.add_features(_lineage_frame(range(1, 4), f=1.0))
+    legacy_metadata = fs.feature_metadata_frame().collect().drop("write_id", "created_at")
+    fs.io.write_delta(legacy_metadata, fs.feature_metadata, mode="overwrite", delta_write_options={"schema_mode": "overwrite"})
+    shutil.rmtree(fs.lineage_table)
+    return GammaFeatureLake(base_path=path, run_on_ray_cluster=False)
+
+
+def test_pre_lineage_lake_reads_and_writes_without_migration(tmp_path):
+    fs = _make_pre_lineage_lake(str(tmp_path))
+    assert "write_id" not in fs.feature_metadata_frame().collect_schema().names()
+    assert fs.lineage().is_empty() and not fs.io.is_deltatable(fs.lineage_table)
+    assert fs.read(["f"])["f"].to_list() == [1.0] * 3
+    legacy_history = fs.history("f")
+    assert legacy_history["version"].to_list() == [0] and legacy_history["written_at"].to_list() == [None]
+    assert fs.upstream("f").is_empty()
+
+    time.sleep(1.0)
+    cutoff = datetime.now(UTC)
+    time.sleep(1.0)
+    fs.add_features(_lineage_frame(range(4, 5), f=2.0), lineage={"description": "append"})
+    fs.add_features(_lineage_frame(range(2, 3), f=9.0), overlap_mode="merge", lineage={"description": "overwrite"})
+    fs.add_features(_lineage_frame(range(1, 5), g=1.0))
+    fs.consolidate_feature_groups(["f", "g"])
+
+    metadata = fs.feature_metadata_frame().collect().sort("feature_name", "version")
+    legacy = metadata.filter(pl.col("feature_name") == "f", pl.col("version") == 0)
+    assert legacy["write_id"].to_list() == [None] and legacy["created_at"].to_list() == [None]
+    assert metadata.filter((pl.col("version") > 0) | (pl.col("feature_name") == "g"))["write_id"].null_count() == 0
+    assert fs.lineage().height == 4
+    assert fs.history("f")["version"].to_list() == [0, 0, 1, 2]
+    assert fs.history("f")["description"].to_list()[:3] == [None, "append", "overwrite"]
+    assert fs.read(["f", "g"])["f"].to_list() == [1.0, 9.0, 1.0, 2.0]
+
+    fs.restore_to_timestamp(cutoff)
+    assert fs.lineage().is_empty()
+    assert "write_id" not in fs.feature_metadata_frame().collect_schema().names()
+    assert fs.read(["f"])["f"].to_list() == [1.0] * 3
+
+    fs.add_features(_lineage_frame(range(4, 5), f=2.0))
+    assert fs.lineage().height == 1
+
+
+def test_initialize_on_pre_lineage_lake_only_adds_lineage_table(tmp_path):
+    fs = _make_pre_lineage_lake(str(tmp_path))
+    metadata_version = DeltaTable(fs.feature_metadata).version()
+    fs.initialize()
+    assert fs.io.is_deltatable(fs.lineage_table) and fs.lineage().is_empty()
+    assert DeltaTable(fs.feature_metadata).version() == metadata_version
+
+
+def test_lineage_with_io_without_commit_metadata(tmp_path):
+    """Custom FrameIO backends that do not declare commit-metadata support are called exactly as before."""
+
+    class LegacyIO(PolarsIO):
+        supports_commit_metadata = False
+
+    fs = GammaFeatureLake(base_path=str(tmp_path), run_on_ray_cluster=False, io=LegacyIO()).initialize()
+    with patch.object(fs.io, "write_delta", wraps=fs.io.write_delta) as mock_write:
+        fs.add_features(_lineage_frame(range(1, 4), f=1.0))
+    assert all("commit_properties" not in (call.kwargs.get("delta_write_options") or {}) for call in mock_write.call_args_list)
+    assert fs.lineage().height == 1
+    assert all(WRITE_ID_COMMIT_KEY not in commit for commit in DeltaTable(fs.index).history())
+    assert FrameIO.supports_commit_metadata is False
+    with pytest.raises(NotImplementedError):
+        FrameIO.history(fs.io, fs.index)
+
+
+def test_polars_io_restore_skips_unchanged_tables(tmp_path):
+    io = PolarsIO()
+    path = str(tmp_path / "table")
+    io.write_delta(pl.DataFrame({"value": [1]}), path)
+    io.write_delta(pl.DataFrame({"value": [2]}), path, mode="append")
+    time.sleep(0.01)
+    io.restore_to_timestamp(path, datetime.now(UTC))
+    assert DeltaTable(path).version() == 1

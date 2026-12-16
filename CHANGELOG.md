@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+* [feature] Record write lineage. Every write method accepts `lineage=` (`Lineage`, `SourceRef`, `CodeRef`, `RunRef`), and each write gets a `write_id`. The `write_id` is stored in a new `lineage` system table with automatically captured facts (time, user, host, package versions, Ray job id, sort-key range, row count, tables touched), stamped on `feature_metadata` (new nullable `write_id` and `created_at` columns), and attached to every Delta commit as `gammalake.write_id`. Query it with `GammaFeatureLake.lineage`, `history`, `upstream` and `commits`. `restore_to_timestamp` also restores lineage. Existing lakes need no migration.
+* [feature] Add `LineageCapture` to disable or override automatic capture of user, host and environment.
+* [feature] Add optional `FrameIO.supports_commit_metadata` and `FrameIO.history` backend hooks.
+* [bugfix] `PolarsIO.restore_to_timestamp` no longer fails on tables with no commits after the cutoff.
+
 ## 0.2.0 (09-22-26)
 * [cleanup] Remove unused validation types and stale status scaffolding.
 * [feature] Use `polars-io-tools` for native LazyFrame Delta writes.

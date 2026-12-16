@@ -14,6 +14,7 @@ Notes for editors:
 - [Installation](Installation)
 - [Performance](Performance)
 - [Best Practices](Best-Practices)
+- [Lineage](Lineage)
 - [API Reference](API-Reference)
 - [Examples](Examples)
 

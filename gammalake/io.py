@@ -110,9 +110,23 @@ class FrameIO(ABC):
         """
         raise NotImplementedError
 
+    supports_commit_metadata: bool = False
+    """Whether ``write_delta`` accepts ``commit_properties`` in ``delta_write_options`` and ``merge_delta`` accepts a
+    ``commit_properties`` keyword. When True, GammaFeatureLake tags every commit with the id of the write that made it."""
+
+    def history(self, target: str) -> list[dict[str, Any]]:
+        """Return the Delta commit history of ``target``, newest first, as ``deltalake.DeltaTable.history`` does."""
+        raise NotImplementedError
+
 
 class PolarsIO(FrameIO):
     """An implementation of FrameIO using polars-io-tools Delta I/O."""
+
+    supports_commit_metadata = True
+
+    def history(self, target: str) -> list[dict[str, Any]]:
+        """Return the Delta commit history of ``target`` using deltalake."""
+        return DeltaTable(target).history()
 
     def write_delta(self, df, target, *, delta_write_options=None, **kwargs):
         frame = df if isinstance(df, pl.LazyFrame) else df.lazy()
@@ -128,8 +142,10 @@ class PolarsIO(FrameIO):
         return piot.scan_delta(target, **kwargs)
 
     def restore_to_timestamp(self, target: str, timestamp: datetime) -> None:
-        """Restore a Delta table to ``timestamp`` using deltalake."""
-        DeltaTable(target).restore(timestamp)
+        """Restore a Delta table to ``timestamp`` using deltalake. Tables with no commits after ``timestamp`` are left untouched."""
+        table = DeltaTable(target)
+        if table.history(1)[0]["timestamp"] > timestamp.timestamp() * 1000:
+            table.restore(timestamp)
 
     def annotate_table(self, table_addr: str, annotations: pl.DataFrame) -> None:
         """Persist comments and tags in Delta column metadata for one table."""
