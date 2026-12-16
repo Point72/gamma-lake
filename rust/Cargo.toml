@@ -1,4 +1,6 @@
 [workspace]
+members = ["capi"]
+default-members = [".", "capi"]
 resolver = "2"
 
 [workspace.package]

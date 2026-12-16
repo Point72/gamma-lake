@@ -38,6 +38,7 @@ lint-rs:  ## run rust linter
 	make -C rust lint
 	cargo clippy --all-features
 	cargo fmt -- --check
+	git diff --exit-code -- rust/capi/include/gamma_lake.h
 
 lint-docs:  ## lint docs with mdformat and codespell
 	python -m mdformat --check README.md $(wildcard docs/src) docs/wiki/
