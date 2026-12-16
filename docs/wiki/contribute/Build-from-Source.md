@@ -102,8 +102,7 @@ make test-py
 make test-rs
 ```
 
-runs the tests of every crate in the `rust/` workspace. To test one crate, such as the core without delta-rs, run
-`cargo test -p gamma_lake_core` in `rust/`.
+runs the tests of the `gamma_lake` crate in `rust/`.
 
 The parity tests in `rust/tests/read_parity.rs` read Delta lakes written by the pure-Python engine of v0.2.0 and compare
 against its results. `make test-rs` first runs `make fixtures`, which extracts that engine with `git archive` and
