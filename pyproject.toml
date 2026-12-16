@@ -111,12 +111,6 @@ filename = "rust/Cargo.toml"
 search = "[workspace.package]\nversion = \"{current_version}\""
 replace = "[workspace.package]\nversion = \"{new_version}\""
 
-# The exact pins of the workspace crates on each other.
-[[tool.bumpversion.files]]
-filename = "rust/Cargo.toml"
-search = 'version = "={current_version}"'
-replace = 'version = "={new_version}"'
-
 [tool.cibuildwheel]
 build = "cp311-*"
 test-command = "pytest --import-mode=importlib -vvv {project}/gammalake/tests"

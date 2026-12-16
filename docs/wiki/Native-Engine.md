@@ -162,16 +162,9 @@ and `Op`. Reads return a `BatchStream`, which implements Arrow's `RecordBatchRea
 the fields to change, and match the enums with a wildcard arm. Run `cargo doc --open` in `rust/` for the API
 documentation and an example.
 
-The Rust code is split into three crates in one Cargo workspace:
-
-| Crate              | Directory    | Contents                                                                         |
-| :----------------- | :----------- | :------------------------------------------------------------------------------- |
-| `gamma_lake_core`  | `rust/core`  | `Lake`, reads, writes, DataFusion queries, and the `TableStore` trait            |
-| `gamma_lake_delta` | `rust/delta` | `DeltaStore`, which keeps tables as Delta tables on local disk or object storage |
-| `gamma_lake`       | `rust`       | Both of the above, plus the `open` and `create` convenience functions            |
-
-`gamma_lake_core` does not depend on delta-rs. A `Lake` reads and writes through any `TableStore`, such as the
-in-memory `MemoryStore`, with `Lake::open_with_store` and `Lake::create_with_store`.
+The Rust code is one crate, `gamma_lake`, in `rust/`. A `Lake` reads and writes through any `TableStore`, such as the
+in-memory `MemoryStore`, with `Lake::open_with_store` and `Lake::create_with_store`; `DeltaStore` keeps tables as Delta
+tables on local disk or object storage.
 
 ## Querying with DataFusion
 
