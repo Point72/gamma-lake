@@ -112,12 +112,6 @@ filename = "rust/Cargo.toml"
 search = 'version = "{current_version}"'
 replace = 'version = "{new_version}"'
 
-# The exact pins of the workspace crates on each other.
-[[tool.bumpversion.files]]
-filename = "rust/Cargo.toml"
-search = 'version = "={current_version}"'
-replace = 'version = "={new_version}"'
-
 [tool.cibuildwheel]
 build = "cp311-*"
 # The tests are a package (gammalake/tests/__init__.py), so the default import mode would put {project} first on
