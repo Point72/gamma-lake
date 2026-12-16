@@ -111,6 +111,12 @@ filename = "rust/Cargo.toml"
 search = "[workspace.package]\nversion = \"{current_version}\""
 replace = "[workspace.package]\nversion = \"{new_version}\""
 
+# The C ABI crate's exact pin on gamma_lake.
+[[tool.bumpversion.files]]
+filename = "rust/capi/Cargo.toml"
+search = 'version = "={current_version}"'
+replace = 'version = "={new_version}"'
+
 [tool.cibuildwheel]
 build = "cp311-*"
 test-command = "pytest --import-mode=importlib -vvv {project}/gammalake/tests"
@@ -128,11 +134,11 @@ environment = {PATH="$HOME/.cargo/bin:$PATH", CARGO_TERM_COLOR="always"}
 skip = "*i686* *musllinux*"
 
 [tool.cibuildwheel.macos]
-environment = {PATH="$HOME/.cargo/bin:$PATH", CARGO_TERM_COLOR="always", MACOS_DEPLOYMENT_TARGET=11.0}
+environment = {PATH="$HOME/.cargo/bin:$PATH", CARGO_TERM_COLOR="always", MACOSX_DEPLOYMENT_TARGET="11.0"}
 archs = "arm64"
 
 [tool.cibuildwheel.windows]
-environment = {PATH="$USERPROFILE/.cargo/bin;$PATH", CARGO_TERM_COLOR="always"}
+environment = {PATH="$UserProfile\\.cargo\\bin;$PATH", CARGO_TERM_COLOR="always"}
 skip = "*win32 *arm64"
 
 [tool.coverage.run]
