@@ -37,7 +37,7 @@ const INDEX: &str = "idx";
 /// fields to change:
 ///
 /// ```
-/// let mut options = gamma_lake_core::LakeOptions::default();
+/// let mut options = gamma_lake::LakeOptions::default();
 /// options.primary_sort_key = "ts".into();
 /// options.validate = true;
 /// ```

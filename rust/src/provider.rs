@@ -68,9 +68,9 @@ const MAX_CONJUNCTIONS: usize = 64;
 /// ```no_run
 /// use std::sync::Arc;
 ///
-/// use gamma_lake_core::datafusion::prelude::SessionContext;
-/// use gamma_lake_core::store::{MemoryStore, TableStore};
-/// use gamma_lake_core::Lake;
+/// use gamma_lake::datafusion::prelude::SessionContext;
+/// use gamma_lake::store::{MemoryStore, TableStore};
+/// use gamma_lake::Lake;
 ///
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// # let store: Arc<dyn TableStore> = Arc::new(MemoryStore::new());

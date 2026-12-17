@@ -41,6 +41,28 @@ coverage:  ## run the tests and collect lcov coverage
 	cargo llvm-cov nextest --workspace --lcov --output-path coverage
 	cargo test --doc --workspace
 
+# The C and C++ tests of gamma_lake_capi, linked against the release library that `build` makes.
+# They read the lakes that `make fixtures` writes under tests/fixtures/lakes.
+CAPI_LIB_DIR := $(abspath $(or $(CARGO_TARGET_DIR),target))/release
+CAPI_TEST_DIR := $(abspath $(or $(CARGO_TARGET_DIR),target))/capi-tests
+CAPI_FLAGS := -Icapi/include -Wall -Wextra -Wpedantic -Werror -DGAMMA_LAKE_FIXTURES='"$(CURDIR)/tests/fixtures/lakes"'
+CAPI_LINK := -L$(CAPI_LIB_DIR) -lgamma_lake_capi -Wl,-rpath,$(CAPI_LIB_DIR)
+
+.PHONY: test-capi
+test-capi: build  ## run the C and C++ tests of the C ABI library
+	mkdir -p $(CAPI_TEST_DIR)
+# On Linux the library's soname is versioned (see capi/build.rs), but cargo writes it unversioned.
+	if [ "$$(uname -s)" = Linux ]; then \
+		soname=$$(objdump -p $(CAPI_LIB_DIR)/libgamma_lake_capi.so | awk '$$1 == "SONAME" {print $$2}'); \
+		test -n "$$soname" && test "$$soname" != libgamma_lake_capi.so || exit 1; \
+		ln -sf libgamma_lake_capi.so $(CAPI_LIB_DIR)/$$soname; \
+	fi
+	for test in abi read write; do \
+		$(CC) -std=c11 $(CAPI_FLAGS) capi/tests/$$test.c $(CAPI_LINK) -o $(CAPI_TEST_DIR)/$$test && $(CAPI_TEST_DIR)/$$test || exit 1; \
+	done
+	$(CXX) -std=c++17 $(CAPI_FLAGS) capi/tests/lake.cpp capi/tests/lake_second_tu.cpp $(CAPI_LINK) -o $(CAPI_TEST_DIR)/lake
+	$(CAPI_TEST_DIR)/lake
+
 .PHONY: dist publish
 dist:  ## create dist
 	cargo publish --workspace --dry-run --allow-dirty

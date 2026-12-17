@@ -1,8 +1,8 @@
 //! Delta Lake tables for gamma-lake.
 //!
 //! [`DeltaStore`] keeps a lake's tables as Delta tables under a local directory or an object
-//! store URL, for use with [`Lake::open_with_store`](gamma_lake_core::Lake::open_with_store)
-//! and [`Lake::create_with_store`](gamma_lake_core::Lake::create_with_store).
+//! store URL, for use with [`Lake::open_with_store`](crate::Lake::open_with_store)
+//! and [`Lake::create_with_store`](crate::Lake::create_with_store).
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -30,17 +30,18 @@ use deltalake::parquet::file::properties::WriterProperties;
 use deltalake::protocol::{DeltaOperation, SaveMode};
 use deltalake::{DeltaTable, DeltaTableBuilder, DeltaTableError, Path as StorePath};
 use futures::{StreamExt, TryStreamExt};
-use gamma_lake_core::runtime::threads;
-use gamma_lake_core::store::{
-    before_first_commit, entangled, extends, segments, version_at, CreateOptions, StoredTable,
-    TableScan, TableStore,
-};
-use gamma_lake_core::{Dnf, Error, Result};
 use serde_json::{json, Value};
 use url::Url;
 
+use crate::runtime::threads;
+use crate::store::{
+    before_first_commit, entangled, extends, segments, version_at, CreateOptions, StoredTable,
+    TableScan, TableStore,
+};
+use crate::{Dnf, Error, Result};
+
 /// Options of a [`DeltaStore`]. Build them from their default and set the fields to change,
-/// as for [`LakeOptions`](gamma_lake_core::LakeOptions).
+/// as for [`LakeOptions`](crate::LakeOptions).
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct DeltaOptions {
@@ -94,7 +95,7 @@ fn scan_frame(
     batch_size: usize,
 ) -> Result<(DataFrame, SchemaRef)> {
     let relation = "t";
-    let ctx = gamma_lake_core::runtime::session_context(&[(
+    let ctx = crate::runtime::session_context(&[(
         "datafusion.execution.batch_size",
         batch_size.to_string(),
     )])?;
@@ -1300,9 +1301,9 @@ mod tests {
 
     #[test]
     fn window_scans_read_fewer_files() {
+        use crate::{Op, Term};
         use deltalake::arrow::array::Int64Array;
         use deltalake::datafusion::physical_plan::displayable;
-        use gamma_lake_core::{Op, Term};
 
         let dir = tempfile::TempDir::new().unwrap();
         let store = DeltaStore::new(dir.path().to_str().unwrap(), DeltaOptions::default()).unwrap();
@@ -1364,11 +1365,11 @@ mod tests {
 
     #[test]
     fn long_columns_read_and_write_as_the_types_0_2_recorded() {
+        use crate::{Op, Term};
         use deltalake::arrow::array::{
             ArrayRef, DurationMicrosecondArray, Float64Array, Int64Array, Time64NanosecondArray,
             TimestampMicrosecondArray, TimestampMillisecondArray,
         };
-        use gamma_lake_core::{Op, Term};
 
         let dir = tempfile::TempDir::new().unwrap();
         let store = DeltaStore::new(dir.path().to_str().unwrap(), DeltaOptions::default()).unwrap();
@@ -1540,13 +1541,13 @@ mod tests {
 
     #[test]
     fn a_lake_keeps_the_types_0_2_recorded_through_writes() {
+        use crate::{AddOptions, Lake, LakeOptions, OverlapMode};
         use deltalake::arrow::array::{
             ArrayRef, DurationMillisecondArray, Float64Array, Int64Array,
         };
         use deltalake::arrow::compute::concat_batches;
         use deltalake::arrow::record_batch::RecordBatchReader;
         use deltalake::operations::update_table_metadata::TableMetadataUpdate;
-        use gamma_lake_core::{AddOptions, Lake, LakeOptions, OverlapMode};
 
         // A record of `d` as a Polars `Duration("ms")`, as polars-io-tools writes it.
         const RECORDED_D: &str = "\n[cpl.mapping:begin]\neyJ2ZXJzaW9uIjogMSwgImNvbHVtbnMiOiB7ImQiOiB7ImR0eXBlIjogIkR1cmF0aW9uIiwgInVuaXQiOiAiTWlsbGlzZWNvbmRzIiwgInRpbWVfem9uZSI6IG51bGx9fX0=\n[cpl.mapping:end]";

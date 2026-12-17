@@ -111,11 +111,42 @@ filename = "rust/Cargo.toml"
 search = "[workspace.package]\nversion = \"{current_version}\""
 replace = "[workspace.package]\nversion = \"{new_version}\""
 
-# The exact pins of the workspace crates on each other.
+# The C ABI crate's exact pin on gamma_lake.
 [[tool.bumpversion.files]]
-filename = "rust/Cargo.toml"
+filename = "rust/capi/Cargo.toml"
 search = 'version = "={current_version}"'
 replace = 'version = "={new_version}"'
+
+# The C ABI version, which is the crate version.
+[[tool.bumpversion.files]]
+filename = "rust/capi/src/abi.rs"
+search = "pub const ABI_VERSION_MAJOR: u32 = {current_major};"
+replace = "pub const ABI_VERSION_MAJOR: u32 = {new_major};"
+
+[[tool.bumpversion.files]]
+filename = "rust/capi/include/gamma_lake.h"
+search = "#define GAMMA_LAKE_ABI_VERSION_MAJOR {current_major}\n"
+replace = "#define GAMMA_LAKE_ABI_VERSION_MAJOR {new_major}\n"
+
+[[tool.bumpversion.files]]
+filename = "rust/capi/src/abi.rs"
+search = "pub const ABI_VERSION_MINOR: u32 = {current_minor};"
+replace = "pub const ABI_VERSION_MINOR: u32 = {new_minor};"
+
+[[tool.bumpversion.files]]
+filename = "rust/capi/include/gamma_lake.h"
+search = "#define GAMMA_LAKE_ABI_VERSION_MINOR {current_minor}\n"
+replace = "#define GAMMA_LAKE_ABI_VERSION_MINOR {new_minor}\n"
+
+[[tool.bumpversion.files]]
+filename = "rust/capi/src/abi.rs"
+search = "pub const ABI_VERSION_PATCH: u32 = {current_patch};"
+replace = "pub const ABI_VERSION_PATCH: u32 = {new_patch};"
+
+[[tool.bumpversion.files]]
+filename = "rust/capi/include/gamma_lake.h"
+search = "#define GAMMA_LAKE_ABI_VERSION_PATCH {current_patch}\n"
+replace = "#define GAMMA_LAKE_ABI_VERSION_PATCH {new_patch}\n"
 
 [tool.cibuildwheel]
 build = "cp311-*"
@@ -134,11 +165,11 @@ environment = {PATH="$HOME/.cargo/bin:$PATH", CARGO_TERM_COLOR="always"}
 skip = "*i686* *musllinux*"
 
 [tool.cibuildwheel.macos]
-environment = {PATH="$HOME/.cargo/bin:$PATH", CARGO_TERM_COLOR="always", MACOS_DEPLOYMENT_TARGET=11.0}
+environment = {PATH="$HOME/.cargo/bin:$PATH", CARGO_TERM_COLOR="always", MACOSX_DEPLOYMENT_TARGET="11.0"}
 archs = "arm64"
 
 [tool.cibuildwheel.windows]
-environment = {PATH="$USERPROFILE/.cargo/bin;$PATH", CARGO_TERM_COLOR="always"}
+environment = {PATH="$UserProfile\\.cargo\\bin;$PATH", CARGO_TERM_COLOR="always"}
 skip = "*win32 *arm64"
 
 [tool.coverage.run]

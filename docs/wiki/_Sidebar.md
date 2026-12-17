@@ -14,6 +14,7 @@ Notes for editors:
 - [Installation](Installation)
 - [Performance](Performance)
 - [Native Engine](Native-Engine)
+- [C API](C-API)
 - [Best Practices](Best-Practices)
 - [API Reference](API-Reference)
 - [Examples](Examples)

@@ -1,6 +1,6 @@
 [workspace]
-members = ["core", "delta"]
-default-members = [".", "core", "delta"]
+members = ["capi"]
+default-members = [".", "capi"]
 resolver = "2"
 
 [workspace.package]
@@ -13,8 +13,6 @@ rust-version = "1.95"
 categories = ["database", "science"]
 
 [workspace.dependencies]
-gamma_lake_core = { path = "core", version = "=0.2.0" }
-gamma_lake_delta = { path = "delta", version = "=0.2.0", default-features = false }
 # `arrow` and `datafusion` must be the versions deltalake uses.
 arrow = { version = "59", default-features = false, features = ["ffi"] }
 datafusion = { version = "55.2", default-features = false, features = ["recursive_protection"] }
@@ -42,23 +40,28 @@ keywords = ["feature-store", "delta-lake", "arrow", "datafusion"]
 exclude = ["tests/fixtures"]
 
 [dependencies]
-gamma_lake_core.workspace = true
-gamma_lake_delta.workspace = true
+arrow.workspace = true
+async-trait.workspace = true
+base64 = "0.22"
+datafusion.workspace = true
+deltalake.workspace = true
+futures.workspace = true
+serde_json.workspace = true
+thiserror = "2"
+tokio.workspace = true
+url.workspace = true
+uuid = { version = "1", features = ["v4"] }
 
 [features]
 default = ["s3"]
 # Object stores for remote lakes: `s3://`, `az://` / `abfss://` and `gs://` URLs.
-s3 = ["gamma_lake_delta/s3"]
-azure = ["gamma_lake_delta/azure"]
-gcs = ["gamma_lake_delta/gcs"]
+s3 = ["deltalake/s3"]
+azure = ["deltalake/azure"]
+gcs = ["deltalake/gcs"]
 
 [dev-dependencies]
-async-trait.workspace = true
-futures.workspace = true
-serde_json.workspace = true
+datafusion = { workspace = true, features = ["sql"] }
 tempfile.workspace = true
-tokio.workspace = true
-url.workspace = true
 
 [profile.release]
 strip = "symbols"

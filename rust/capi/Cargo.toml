@@ -1,0 +1,33 @@
+[package]
+name = "gamma_lake_capi"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+categories.workspace = true
+readme = "README.md"
+description = "C ABI for gamma-lake"
+keywords = ["feature-store", "delta-lake", "ffi"]
+build = "build.rs"
+
+[lib]
+name = "gamma_lake_capi"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+gamma_lake = { path = "..", version = "=0.2.0", default-features = false }
+
+[features]
+default = ["s3"]
+# Object stores for remote lakes: `s3://`, `az://` / `abfss://` and `gs://` URLs.
+s3 = ["gamma_lake/s3"]
+azure = ["gamma_lake/azure"]
+gcs = ["gamma_lake/gcs"]
+# Regenerates include/gamma_lake.h with cbindgen. Builds without it use the checked-in header.
+generate-header = ["dep:cbindgen"]
+
+[build-dependencies]
+cbindgen = { version = "=0.29.4", default-features = false, optional = true }
