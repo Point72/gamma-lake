@@ -117,6 +117,37 @@ filename = "rust/capi/Cargo.toml"
 search = 'version = "={current_version}"'
 replace = 'version = "={new_version}"'
 
+# The C ABI version, which is the crate version.
+[[tool.bumpversion.files]]
+filename = "rust/capi/src/abi.rs"
+search = "ABI_VERSION_MAJOR: u32 = {current_major}"
+replace = "ABI_VERSION_MAJOR: u32 = {new_major}"
+
+[[tool.bumpversion.files]]
+filename = "rust/capi/include/gamma_lake.h"
+search = "#define GAMMA_LAKE_ABI_VERSION_MAJOR {current_major}"
+replace = "#define GAMMA_LAKE_ABI_VERSION_MAJOR {new_major}"
+
+[[tool.bumpversion.files]]
+filename = "rust/capi/src/abi.rs"
+search = "ABI_VERSION_MINOR: u32 = {current_minor}"
+replace = "ABI_VERSION_MINOR: u32 = {new_minor}"
+
+[[tool.bumpversion.files]]
+filename = "rust/capi/include/gamma_lake.h"
+search = "#define GAMMA_LAKE_ABI_VERSION_MINOR {current_minor}"
+replace = "#define GAMMA_LAKE_ABI_VERSION_MINOR {new_minor}"
+
+[[tool.bumpversion.files]]
+filename = "rust/capi/src/abi.rs"
+search = "ABI_VERSION_PATCH: u32 = {current_patch}"
+replace = "ABI_VERSION_PATCH: u32 = {new_patch}"
+
+[[tool.bumpversion.files]]
+filename = "rust/capi/include/gamma_lake.h"
+search = "#define GAMMA_LAKE_ABI_VERSION_PATCH {current_patch}"
+replace = "#define GAMMA_LAKE_ABI_VERSION_PATCH {new_patch}"
+
 [tool.cibuildwheel]
 build = "cp311-*"
 test-command = "pytest --import-mode=importlib -vvv {project}/gammalake/tests"

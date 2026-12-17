@@ -102,7 +102,8 @@ make test-py
 make test-rs
 ```
 
-runs the tests of the `gamma_lake` and `gamma_lake_capi` crates in `rust/`.
+runs the tests of the `gamma_lake` and `gamma_lake_capi` crates in `rust/`, and the C and C++ tests of the C library
+(`make -C rust test-capi`, which needs a C11 and a C++17 compiler).
 
 The parity tests in `rust/tests/read_parity.rs` read Delta lakes written by the pure-Python engine of v0.2.0 and compare
 against its results. `make test-rs` first runs `make fixtures`, which extracts that engine with `git archive` and

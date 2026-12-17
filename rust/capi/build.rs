@@ -6,6 +6,13 @@ fn main() {
     let header = crate_dir.join("include").join("gamma_lake.h");
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=cbindgen.toml");
+    match env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("macos") => println!(
+            "cargo:rustc-cdylib-link-arg=-Wl,-install_name,@rpath/libgamma_lake_capi.dylib"
+        ),
+        Ok("linux") => println!("cargo:rustc-cdylib-link-arg=-Wl,-soname,libgamma_lake_capi.so"),
+        _ => {}
+    }
 
     // cbindgen reads `cargo metadata`, which is unavailable inside a packaged
     // crate (`cargo publish`, `cargo install`). Those builds use the checked-in
