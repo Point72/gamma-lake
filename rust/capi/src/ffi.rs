@@ -1,6 +1,7 @@
 //! C ABI over [`Lake`]. Declared in `include/gamma_lake.h`, generated from the doc comments
 //! here.
 
+use std::any::Any;
 use std::cell::RefCell;
 use std::ffi::{c_char, CStr, CString};
 use std::mem::{offset_of, size_of};
@@ -9,11 +10,11 @@ use std::sync::Arc;
 
 use gamma_lake::arrow::array::{make_array, new_empty_array, ArrayData, ArrayRef};
 use gamma_lake::arrow::buffer::{BooleanBuffer, Buffer, NullBuffer};
-use gamma_lake::arrow::datatypes::{DataType, Schema};
+use gamma_lake::arrow::datatypes::{DataType, Schema, SchemaRef};
 use gamma_lake::arrow::error::ArrowError;
 use gamma_lake::arrow::ffi::{from_ffi, FFI_ArrowArray, FFI_ArrowSchema};
 use gamma_lake::arrow::ffi_stream::{ArrowArrayStreamReader, FFI_ArrowArrayStream};
-use gamma_lake::arrow::record_batch::RecordBatch;
+use gamma_lake::arrow::record_batch::{RecordBatch, RecordBatchReader};
 use gamma_lake::{
     AddOptions, Annotation, BatchStream, DeltaOptions, DeltaStore, Dnf, Error, Lake, LakeOptions,
     Op, OverlapMode, SignalType, Term,
@@ -27,12 +28,18 @@ pub const GAMMA_LAKE_ERR_MISSING_FEATURES: i32 = 3;
 pub const GAMMA_LAKE_ERR_UNSUPPORTED: i32 = 4;
 pub const GAMMA_LAKE_ERR_INVALID_PREDICATE: i32 = 5;
 pub const GAMMA_LAKE_ERR_INTEGRITY: i32 = 6;
+/// An error of the storage or query engine, such as an unreachable object store, or any
+/// other error without a more specific code.
 pub const GAMMA_LAKE_ERR_ENGINE: i32 = 7;
 pub const GAMMA_LAKE_ERR_MISREGISTERED_TARGETS: i32 = 8;
 /// A write or restore failed and the lake may hold part of it; see gamma_lake_add.
 pub const GAMMA_LAKE_ERR_WRITE: i32 = 9;
 /// A table changed after the write read it, and the write left the lake unchanged.
 pub const GAMMA_LAKE_ERR_CONFLICT: i32 = 11;
+/// The library was used before this process forked, so it cannot be used in the child.
+/// Only the process that first used it can, or a new one started with exec.
+pub const GAMMA_LAKE_ERR_FORKED: i32 = 12;
+/// A panic inside the library.
 pub const GAMMA_LAKE_ERR_INTERNAL: i32 = 99;
 
 /// Signal types (GammaLakeAddOptions.signal_type). AS_OF features are matched to each index
@@ -81,6 +88,10 @@ const OPS: [(i32, Op); 10] = [
 pub struct GammaLake(Lake);
 
 /// Moves `lake` into a handle for C callers, who close it with [`gamma_lake_close`].
+///
+/// The handle may only be passed to the `gamma_lake_*` functions of the same linked copy of
+/// this library: a cdylib that embeds this crate and a separately loaded `libgamma_lake_capi`
+/// are different copies, and neither accepts the other's handles.
 pub fn lake_into_handle(lake: Lake) -> *mut GammaLake {
     Box::into_raw(Box::new(GammaLake(lake)))
 }
@@ -140,7 +151,8 @@ pub struct GammaLakeOptions {
 }
 
 /// Smallest `struct_size` accepted for each options struct: the end of its last field in ABI
-/// 0.1. Later versions append fields after the previous `sizeof`, so these never change.
+/// 0.2, the first released ABI. Later versions append fields after the previous `sizeof`, so
+/// these never change.
 const ADD_OPTIONS_MIN_SIZE: usize =
     offset_of!(GammaLakeAddOptions, reject_new_index_values) + size_of::<i32>();
 const OPTIONS_MIN_SIZE: usize = offset_of!(GammaLakeOptions, memory_limit) + size_of::<u64>();
@@ -199,11 +211,22 @@ fn status(error: &Error) -> i32 {
         Error::InvalidPredicate(_) => GAMMA_LAKE_ERR_INVALID_PREDICATE,
         Error::InvalidArgument(_) => GAMMA_LAKE_ERR_INVALID_ARGUMENT,
         Error::Integrity { .. } => GAMMA_LAKE_ERR_INTEGRITY,
+        Error::Forked => GAMMA_LAKE_ERR_FORKED,
         // Lakes opened through the C ABI have no `LakeOptions::lock`.
         Error::Lock { .. } | Error::Store(_) | Error::DataFusion(_) | Error::Arrow(_) => {
             GAMMA_LAKE_ERR_ENGINE
         }
         _ => GAMMA_LAKE_ERR_ENGINE,
+    }
+}
+
+/// The message of `error` for C callers; the core's message for `Forked` advises Python.
+fn message(error: &Error) -> String {
+    match error {
+        Error::Forked => "gamma-lake was used before this process was forked, and cannot be used \
+                          in the child"
+            .into(),
+        _ => error.to_string(),
     }
 }
 
@@ -222,19 +245,25 @@ fn guard(body: impl FnOnce() -> Result<(), Error>) -> i32 {
             GAMMA_LAKE_OK
         }
         Ok(Err(e)) => {
-            set_last_error(&e.to_string());
+            set_last_error(&message(&e));
             status(&e)
         }
         Err(payload) => {
-            let what = payload
-                .downcast_ref::<&str>()
-                .map(|s| s.to_string())
-                .or_else(|| payload.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "unknown panic".into());
-            set_last_error(&format!("internal error: {what}"));
+            set_last_error(&format!(
+                "internal error: {}",
+                panic_message(payload.as_ref())
+            ));
             GAMMA_LAKE_ERR_INTERNAL
         }
     }
+}
+
+fn panic_message(payload: &(dyn Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic".into())
 }
 
 fn invalid(message: &str) -> Error {
@@ -376,8 +405,44 @@ unsafe fn lake_ref<'a>(lake: *const GammaLake) -> Result<&'a Lake, Error> {
         .ok_or_else(|| invalid("lake is NULL"))
 }
 
-unsafe fn export(stream: BatchStream, out: *mut FFI_ArrowArrayStream) {
-    std::ptr::write(out, FFI_ArrowArrayStream::new(Box::new(stream)));
+/// A reader whose panics become errors, since arrow calls `next` from the exported stream's
+/// `extern "C"` callbacks, where a panic would abort the process. It ends after a panic.
+struct CatchUnwind<R> {
+    reader: R,
+    panicked: bool,
+}
+
+impl<R: Iterator<Item = Result<RecordBatch, ArrowError>>> Iterator for CatchUnwind<R> {
+    type Item = Result<RecordBatch, ArrowError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.panicked {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.reader.next())).unwrap_or_else(|payload| {
+            self.panicked = true;
+            let message = format!("internal error: {}", panic_message(payload.as_ref()));
+            Some(Err(ArrowError::ExternalError(
+                message.replace('\0', "\\0").into(),
+            )))
+        })
+    }
+}
+
+impl<R: RecordBatchReader> RecordBatchReader for CatchUnwind<R> {
+    fn schema(&self) -> SchemaRef {
+        self.reader.schema()
+    }
+}
+
+unsafe fn export(reader: impl RecordBatchReader + Send + 'static, out: *mut FFI_ArrowArrayStream) {
+    std::ptr::write(
+        out,
+        FFI_ArrowArrayStream::new(Box::new(CatchUnwind {
+            reader,
+            panicked: false,
+        })),
+    );
 }
 
 /// Shared shape of the stream-returning entry points.
@@ -950,6 +1015,7 @@ mod tests {
             ),
             ("GAMMA_LAKE_ERR_WRITE", GAMMA_LAKE_ERR_WRITE),
             ("GAMMA_LAKE_ERR_CONFLICT", GAMMA_LAKE_ERR_CONFLICT),
+            ("GAMMA_LAKE_ERR_FORKED", GAMMA_LAKE_ERR_FORKED),
             ("GAMMA_LAKE_ERR_INTERNAL", GAMMA_LAKE_ERR_INTERNAL),
             ("GAMMA_LAKE_SIGNAL_FEATURE", GAMMA_LAKE_SIGNAL_FEATURE),
             ("GAMMA_LAKE_SIGNAL_TARGET", GAMMA_LAKE_SIGNAL_TARGET),
@@ -1094,6 +1160,45 @@ mod tests {
             copy.nulls().unwrap().buffer().as_ptr(),
             data.nulls().unwrap().buffer().as_ptr()
         );
+    }
+
+    #[test]
+    fn panics_while_reading_a_returned_stream_are_errors() {
+        struct Panics(SchemaRef);
+        impl Iterator for Panics {
+            type Item = Result<RecordBatch, ArrowError>;
+            fn next(&mut self) -> Option<Self::Item> {
+                panic!("reader exploded")
+            }
+        }
+        impl RecordBatchReader for Panics {
+            fn schema(&self) -> SchemaRef {
+                self.0.clone()
+            }
+        }
+
+        let mut stream = FFI_ArrowArrayStream::empty();
+        unsafe { export(Panics(Arc::new(Schema::empty())), &mut stream) };
+        let mut batch = FFI_ArrowArray::empty();
+        let rc = unsafe { (stream.get_next.unwrap())(&mut stream, &mut batch) };
+        assert_ne!(rc, 0);
+        assert!(batch.is_released());
+        let message = unsafe { CStr::from_ptr((stream.get_last_error.unwrap())(&mut stream)) };
+        let message = message.to_str().unwrap();
+        assert!(message.contains("reader exploded"), "{message}");
+        // The stream ends after a panic.
+        assert_eq!(
+            unsafe { (stream.get_next.unwrap())(&mut stream, &mut batch) },
+            0
+        );
+        assert!(batch.is_released());
+        unsafe { (stream.release.unwrap())(&mut stream) };
+    }
+
+    #[test]
+    fn forked_has_its_own_status_and_message() {
+        assert_eq!(status(&Error::Forked), GAMMA_LAKE_ERR_FORKED);
+        assert!(!message(&Error::Forked).contains("spawn"));
     }
 
     #[test]

@@ -10,6 +10,11 @@
  * get_last_error / release, array and schema release) are called from the library and must
  * not throw C++ exceptions or unwind.
  *
+ * Panics: a panic inside a gamma_lake_* call is caught and returned as
+ * GAMMA_LAKE_ERR_INTERNAL. A panic while a returned stream produces a batch is caught too:
+ * get_next returns a nonzero errno value, get_last_error describes the panic, and the stream
+ * then ends. A library built with panic=abort aborts the process instead.
+ *
  * Versioned structs: GammaLakeOptions and GammaLakeAddOptions start with struct_size, which
  * callers set to sizeof the struct they compiled against. Fields added in later versions are
  * appended after the previous sizeof, so a struct from an older header stays valid and its
@@ -110,6 +115,10 @@ struct ArrowArrayStream {
 
 #define GAMMA_LAKE_ERR_INTEGRITY 6
 
+/**
+ * An error of the storage or query engine, such as an unreachable object store, or any
+ * other error without a more specific code.
+ */
 #define GAMMA_LAKE_ERR_ENGINE 7
 
 #define GAMMA_LAKE_ERR_MISREGISTERED_TARGETS 8
@@ -124,6 +133,15 @@ struct ArrowArrayStream {
  */
 #define GAMMA_LAKE_ERR_CONFLICT 11
 
+/**
+ * The library was used before this process forked, so it cannot be used in the child.
+ * Only the process that first used it can, or a new one started with exec.
+ */
+#define GAMMA_LAKE_ERR_FORKED 12
+
+/**
+ * A panic inside the library.
+ */
 #define GAMMA_LAKE_ERR_INTERNAL 99
 
 /**

@@ -499,10 +499,12 @@ int main() {
     CHECK(second_translation_unit() == static_cast<int>(GAMMA_LAKE_ABI_VERSION_MINOR));
     test_term_ownership();
 
-    char base[] = "/tmp/gamma_lake_cpp_XXXXXX";
-    CHECK(mkdtemp(base) != nullptr);
+    const char *tmp = std::getenv("TMPDIR");
+    std::string base = std::string(tmp != nullptr && *tmp != '\0' ? tmp : "/tmp") +
+                       "/gamma_lake_cpp_XXXXXX";
+    CHECK(mkdtemp(base.data()) != nullptr);
     test_lake(base);
-    CHECK(std::system(("rm -rf " + std::string(base)).c_str()) == 0);
+    CHECK(std::system(("rm -rf '" + base + "'").c_str()) == 0);
     std::cout << "gamma-lake (C++) ok\n";
     return 0;
 }

@@ -51,6 +51,12 @@ CAPI_LINK := -L$(CAPI_LIB_DIR) -lgamma_lake_capi -Wl,-rpath,$(CAPI_LIB_DIR)
 .PHONY: test-capi
 test-capi: build  ## run the C and C++ tests of the C ABI library
 	mkdir -p $(CAPI_TEST_DIR)
+# On Linux the library's soname is versioned (see capi/build.rs), but cargo writes it unversioned.
+	if [ "$$(uname -s)" = Linux ]; then \
+		soname=$$(objdump -p $(CAPI_LIB_DIR)/libgamma_lake_capi.so | awk '$$1 == "SONAME" {print $$2}'); \
+		test -n "$$soname" && test "$$soname" != libgamma_lake_capi.so || exit 1; \
+		ln -sf libgamma_lake_capi.so $(CAPI_LIB_DIR)/$$soname; \
+	fi
 	for test in abi read write; do \
 		$(CC) -std=c11 $(CAPI_FLAGS) capi/tests/$$test.c $(CAPI_LINK) -o $(CAPI_TEST_DIR)/$$test && $(CAPI_TEST_DIR)/$$test || exit 1; \
 	done
