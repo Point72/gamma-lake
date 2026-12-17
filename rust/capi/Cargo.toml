@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 categories.workspace = true
-readme = "../../README.md"
+readme = "README.md"
 description = "C ABI for gamma-lake"
 keywords = ["feature-store", "delta-lake", "ffi"]
 build = "build.rs"
@@ -26,6 +26,8 @@ default = ["s3"]
 s3 = ["gamma_lake/s3"]
 azure = ["gamma_lake/azure"]
 gcs = ["gamma_lake/gcs"]
+# Regenerates include/gamma_lake.h with cbindgen. Builds without it use the checked-in header.
+generate-header = ["dep:cbindgen"]
 
 [build-dependencies]
-cbindgen = { version = "0.29", default-features = false }
+cbindgen = { version = "=0.29.4", default-features = false, optional = true }

@@ -1,7 +1,10 @@
 /* Reads the `basic` fixture lake through the C ABI. */
+#define _XOPEN_SOURCE 700
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include <gamma_lake.h>
 
@@ -154,6 +157,20 @@ int main(void) {
     CHECK(untouched.release == NULL);
     CHECK(gamma_lake_read(lake, NULL, 1, NULL, 0, NULL, &untouched) ==
           GAMMA_LAKE_ERR_INVALID_ARGUMENT);
+
+    /* A child forked after the library was used cannot use it. */
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (child == 0) {
+        alarm(60);
+        struct ArrowArrayStream forked;
+        int ok = gamma_lake_index(lake, NULL, &forked) == GAMMA_LAKE_ERR_FORKED &&
+                 strstr(gamma_lake_last_error(), "forked") != NULL;
+        _exit(ok ? 0 : 1);
+    }
+    int child_status;
+    CHECK(waitpid(child, &child_status, 0) == child);
+    CHECK(WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0);
 
     /* Streams stay valid after the lake is closed. */
     gamma_lake_close(lake);

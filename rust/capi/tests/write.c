@@ -173,6 +173,22 @@ static void index_schema_init(struct ArrowSchema *schema, struct ArrowSchema *ke
     schema->release = release_schema;
 }
 
+/* Creates a new directory under TMPDIR, or /tmp, and writes its path to out. */
+static void make_temp_dir(char *out, size_t size, const char *name) {
+    const char *tmp = getenv("TMPDIR");
+    if (tmp == NULL || *tmp == '\0') {
+        tmp = "/tmp";
+    }
+    CHECK(snprintf(out, size, "%s/%s_XXXXXX", tmp, name) < (int)size);
+    CHECK(mkdtemp(out) != NULL);
+}
+
+static void remove_tree(const char *path) {
+    char command[1100];
+    CHECK(snprintf(command, sizeof(command), "rm -rf '%s'", path) < (int)sizeof(command));
+    CHECK(system(command) == 0);
+}
+
 /* Whether base contains a directory entry starting with prefix. */
 static int has_entry(const char *base, const char *prefix) {
     DIR *dir = opendir(base);
@@ -213,8 +229,8 @@ static int64_t now_micros(void) {
 
 /* Every field of GammaLakeOptions, on a lake whose sort key is not called "timestamp". */
 static void test_options(void) {
-    char base[] = "/tmp/gamma_lake_options_XXXXXX";
-    CHECK(mkdtemp(base) != NULL);
+    char base[1024];
+    make_temp_dir(base, sizeof(base), "gamma_lake_options");
     key_name = "date";
     GammaLakeOptions options;
     memset(&options, 0, sizeof(options));
@@ -297,9 +313,7 @@ static void test_options(void) {
     CHECK(gamma_lake_annotations(lake, features, addrs, 1, &out) != GAMMA_LAKE_OK);
     gamma_lake_close(lake);
 
-    char command[64];
-    snprintf(command, sizeof(command), "rm -rf %s", base);
-    CHECK(system(command) == 0);
+    remove_tree(base);
     key_name = "timestamp";
 }
 
@@ -334,8 +348,8 @@ static void test_validate(void) {
 int main(void) {
     CHECK(gamma_lake_abi_header_compatible());
 
-    char base[] = "/tmp/gamma_lake_write_XXXXXX";
-    CHECK(mkdtemp(base) != NULL);
+    char base[1024];
+    make_temp_dir(base, sizeof(base), "gamma_lake_write");
 
     struct ArrowSchema key_schema, *key_children[1] = {&key_schema};
     struct ArrowSchema index_schema;
@@ -441,9 +455,7 @@ int main(void) {
     CHECK(gamma_lake_restore(NULL, before_as_of) == GAMMA_LAKE_ERR_INVALID_ARGUMENT);
     gamma_lake_close(lake);
 
-    char command[64];
-    snprintf(command, sizeof(command), "rm -rf %s", base);
-    CHECK(system(command) == 0);
+    remove_tree(base);
     test_options();
     test_validate();
     printf("write ok\n");
