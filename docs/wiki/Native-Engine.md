@@ -166,9 +166,8 @@ The Rust library is the `gamma_lake` crate in `rust/`. A `Lake` reads and writes
 in-memory `MemoryStore`, with `Lake::open_with_store` and `Lake::create_with_store`; `DeltaStore` keeps tables as Delta
 tables on local disk or object storage.
 
-`rust/capi` holds `gamma_lake_capi`, which builds `libgamma_lake_capi`, a C ABI library over `gamma_lake`, with the
-header `rust/capi/include/gamma_lake.h` that cbindgen generates. So far it exports only its ABI version. The Python
-extension calls `gamma_lake` directly, and wheels do not include the C library.
+`rust/capi` holds `gamma_lake_capi`, which builds `libgamma_lake_capi`, a C ABI library over `gamma_lake`; see
+[C API](C-API). The Python extension calls `gamma_lake` directly, and wheels do not include the C library.
 
 ## Querying with DataFusion
 
