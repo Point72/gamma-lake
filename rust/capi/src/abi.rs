@@ -41,9 +41,7 @@ pub const ABI_MIN_COMPATIBLE_MINOR: u32 = 0;
 const _: () = assert!(ABI_MIN_COMPATIBLE_MINOR <= ABI_VERSION_MINOR);
 
 pub const fn abi_compatible(consumer_major: u32, consumer_minor: u32) -> bool {
-    consumer_major == ABI_VERSION_MAJOR
-        && consumer_minor >= ABI_MIN_COMPATIBLE_MINOR
-        && consumer_minor <= ABI_VERSION_MINOR
+    consumer_major == ABI_VERSION_MAJOR && consumer_minor >= ABI_MIN_COMPATIBLE_MINOR && consumer_minor <= ABI_VERSION_MINOR
 }
 
 pub fn assert_abi_compatible(consumer_major: u32, consumer_minor: u32) {
@@ -76,9 +74,6 @@ mod tests {
         if ABI_MIN_COMPATIBLE_MINOR == 0 {
             return;
         }
-        assert!(!abi_compatible(
-            ABI_VERSION_MAJOR,
-            ABI_MIN_COMPATIBLE_MINOR - 1
-        ));
+        assert!(!abi_compatible(ABI_VERSION_MAJOR, ABI_MIN_COMPATIBLE_MINOR - 1));
     }
 }

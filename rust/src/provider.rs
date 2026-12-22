@@ -16,19 +16,12 @@ use datafusion::common::ScalarValue;
 use datafusion::error::{DataFusionError, Result as DfResult};
 use datafusion::execution::TaskContext;
 use datafusion::logical_expr::expr::InList;
-use datafusion::logical_expr::{
-    Between, BinaryExpr, Expr, Operator, TableProviderFilterPushDown, TableType,
-};
+use datafusion::logical_expr::{Between, BinaryExpr, Expr, Operator, TableProviderFilterPushDown, TableType};
 use datafusion::physical_expr::expressions::Column;
 use datafusion::physical_expr::{EquivalenceProperties, PhysicalExpr, PhysicalSortExpr};
-use datafusion::physical_plan::execution_plan::{
-    Boundedness, ChildrenPropertiesMode, EmissionType, ReplaceChildrenOptions,
-};
+use datafusion::physical_plan::execution_plan::{Boundedness, ChildrenPropertiesMode, EmissionType, ReplaceChildrenOptions};
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
-use datafusion::physical_plan::{
-    DisplayAs, DisplayFormatType, ExecutionPlan, Partitioning, PlanProperties,
-    SendableRecordBatchStream,
-};
+use datafusion::physical_plan::{DisplayAs, DisplayFormatType, ExecutionPlan, Partitioning, PlanProperties, SendableRecordBatchStream};
 use futures::channel::mpsc;
 use futures::{FutureExt, SinkExt, Stream, StreamExt};
 use tokio::task::JoinHandle;
@@ -108,11 +101,7 @@ impl FeatureTable {
     /// them.
     pub fn from_selected(lake: Lake, features: Vec<SelectedFeature>) -> Result<Self> {
         let schema = lake.read_selected_schema(&features)?;
-        Ok(Self {
-            lake,
-            features,
-            schema,
-        })
+        Ok(Self { lake, features, schema })
     }
 
     /// The feature metadata rows the table reads.
@@ -138,10 +127,7 @@ impl TableProvider for FeatureTable {
         TableType::Base
     }
 
-    fn supports_filters_pushdown(
-        &self,
-        filters: &[&Expr],
-    ) -> DfResult<Vec<TableProviderFilterPushDown>> {
+    fn supports_filters_pushdown(&self, filters: &[&Expr]) -> DfResult<Vec<TableProviderFilterPushDown>> {
         Ok(filters
             .iter()
             .map(|f| match self.pushed(f) {
@@ -209,8 +195,7 @@ fn convert(filter: &Expr, keys: &[String]) -> Option<Vec<Vec<Term>>> {
         Expr::Literal(value, _) if !value.is_null() => value.to_array().ok(),
         _ => None,
     };
-    let term =
-        |column: String, op: Op, values: ArrayRef| Some(vec![vec![Term { column, op, values }]]);
+    let term = |column: String, op: Op, values: ArrayRef| Some(vec![vec![Term { column, op, values }]]);
     match filter {
         Expr::BinaryExpr(BinaryExpr { left, op, right }) => match op {
             Operator::And => and(&convert(left, keys)?, &convert(right, keys)?),
@@ -240,16 +225,8 @@ fn convert(filter: &Expr, keys: &[String]) -> Option<Vec<Vec<Term>>> {
             }
         },
         Expr::IsNull(expr) => term(key(expr)?, Op::IsNull, new_null_array(&DataType::Null, 1)),
-        Expr::IsNotNull(expr) => term(
-            key(expr)?,
-            Op::IsNotNull,
-            new_null_array(&DataType::Null, 1),
-        ),
-        Expr::InList(InList {
-            expr,
-            list,
-            negated,
-        }) => {
+        Expr::IsNotNull(expr) => term(key(expr)?, Op::IsNotNull, new_null_array(&DataType::Null, 1)),
+        Expr::InList(InList { expr, list, negated }) => {
             // `x NOT IN ()` is true for null `x`, which `Op::NotIn` does not match.
             if *negated && list.is_empty() {
                 return None;
@@ -320,14 +297,7 @@ struct FeatureTableExec {
 }
 
 impl FeatureTableExec {
-    fn new(
-        lake: Lake,
-        features: Vec<SelectedFeature>,
-        dnf: Dnf,
-        pushed: Vec<Expr>,
-        columns: Vec<usize>,
-        schema: SchemaRef,
-    ) -> Self {
+    fn new(lake: Lake, features: Vec<SelectedFeature>, dnf: Dnf, pushed: Vec<Expr>, columns: Vec<usize>, schema: SchemaRef) -> Self {
         // Rows come from the sorted index: the longest prefix of the sort keys in the
         // output gives their order.
         let ascending = SortOptions {
@@ -400,10 +370,7 @@ impl ExecutionPlan for FeatureTableExec {
         vec![]
     }
 
-    fn apply_expressions(
-        &self,
-        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> DfResult<TreeNodeRecursion>,
-    ) -> DfResult<TreeNodeRecursion> {
+    fn apply_expressions(&self, _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> DfResult<TreeNodeRecursion>) -> DfResult<TreeNodeRecursion> {
         Ok(TreeNodeRecursion::Continue)
     }
 
@@ -415,21 +382,11 @@ impl ExecutionPlan for FeatureTableExec {
         Ok(self)
     }
 
-    fn with_new_children(
-        self: Arc<Self>,
-        children: Vec<Arc<dyn ExecutionPlan>>,
-    ) -> DfResult<Arc<dyn ExecutionPlan>> {
-        self.replace_children(
-            children,
-            ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-        )
+    fn with_new_children(self: Arc<Self>, children: Vec<Arc<dyn ExecutionPlan>>) -> DfResult<Arc<dyn ExecutionPlan>> {
+        self.replace_children(children, ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute))
     }
 
-    fn execute(
-        &self,
-        partition: usize,
-        _context: Arc<TaskContext>,
-    ) -> DfResult<SendableRecordBatchStream> {
+    fn execute(&self, partition: usize, _context: Arc<TaskContext>) -> DfResult<SendableRecordBatchStream> {
         if partition != 0 {
             return Err(DataFusionError::Internal(format!(
                 "FeatureTableExec has one partition, not {}",
@@ -449,19 +406,14 @@ impl ExecutionPlan for FeatureTableExec {
                 }
             };
             while let Some(batch) = stream.next().await {
-                let batch = batch
-                    .map_err(DataFusionError::from)
-                    .and_then(|b| project(&b, &columns, &out));
+                let batch = batch.map_err(DataFusionError::from).and_then(|b| project(&b, &columns, &out));
                 let failed = batch.is_err();
                 if sender.send(batch).await.is_err() || failed {
                     return;
                 }
             }
         });
-        let stream = Forwarded {
-            receiver,
-            task: Some(task),
-        };
+        let stream = Forwarded { receiver, task: Some(task) };
         Ok(Box::pin(RecordBatchStreamAdapter::new(schema, stream)))
     }
 }
@@ -494,11 +446,11 @@ impl Stream for Forwarded {
         };
         let result = std::task::ready!(task.poll_unpin(cx));
         self.task = None;
-        Poll::Ready(result.err().map(|e| {
-            Err(DataFusionError::Execution(format!(
-                "the gamma-lake read stopped: {e}"
-            )))
-        }))
+        Poll::Ready(
+            result
+                .err()
+                .map(|e| Err(DataFusionError::Execution(format!("the gamma-lake read stopped: {e}")))),
+        )
     }
 }
 
@@ -523,11 +475,7 @@ mod tests {
     fn shape(filter: Expr) -> Option<Vec<Vec<(String, Op, usize)>>> {
         convert(&filter, &keys()).map(|dnf| {
             dnf.into_iter()
-                .map(|c| {
-                    c.into_iter()
-                        .map(|t| (t.column, t.op, t.values.len()))
-                        .collect()
-                })
+                .map(|c| c.into_iter().map(|t| (t.column, t.op, t.values.len())).collect())
                 .collect()
         })
     }
@@ -538,14 +486,8 @@ mod tests {
 
     #[test]
     fn comparisons_flip_when_the_literal_is_on_the_left() {
-        assert_eq!(
-            shape(lit(5i64).lt(col("ts"))),
-            Some(vec![vec![t("ts", Op::Gt, 1)]])
-        );
-        assert_eq!(
-            shape(col("ts").not_eq(lit(5i64))),
-            Some(vec![vec![t("ts", Op::NotEq, 1)]])
-        );
+        assert_eq!(shape(lit(5i64).lt(col("ts"))), Some(vec![vec![t("ts", Op::Gt, 1)]]));
+        assert_eq!(shape(col("ts").not_eq(lit(5i64))), Some(vec![vec![t("ts", Op::NotEq, 1)]]));
     }
 
     #[test]
@@ -557,16 +499,8 @@ mod tests {
         assert_eq!(
             shape(filter),
             Some(vec![
-                vec![
-                    t("ts", Op::Eq, 1),
-                    t("sym", Op::GtEq, 1),
-                    t("sym", Op::LtEq, 1)
-                ],
-                vec![
-                    t("ts", Op::Eq, 1),
-                    t("sym", Op::GtEq, 1),
-                    t("sym", Op::LtEq, 1)
-                ],
+                vec![t("ts", Op::Eq, 1), t("sym", Op::GtEq, 1), t("sym", Op::LtEq, 1)],
+                vec![t("ts", Op::Eq, 1), t("sym", Op::GtEq, 1), t("sym", Op::LtEq, 1)],
             ])
         );
     }
@@ -577,23 +511,11 @@ mod tests {
             shape(col("ts").in_list(vec![lit(1i64), lit(2i64)], false)),
             Some(vec![vec![t("ts", Op::In, 2)]])
         );
-        assert_eq!(
-            shape(col("ts").in_list(vec![], false)),
-            Some(vec![vec![t("ts", Op::In, 0)]])
-        );
-        assert_eq!(
-            shape(col("ts").in_list(vec![lit(1i64)], true)),
-            Some(vec![vec![t("ts", Op::NotIn, 1)]])
-        );
+        assert_eq!(shape(col("ts").in_list(vec![], false)), Some(vec![vec![t("ts", Op::In, 0)]]));
+        assert_eq!(shape(col("ts").in_list(vec![lit(1i64)], true)), Some(vec![vec![t("ts", Op::NotIn, 1)]]));
         assert_eq!(shape(col("ts").in_list(vec![], true)), None);
-        assert_eq!(
-            shape(col("ts").in_list(vec![lit(1i64), lit(ScalarValue::Int64(None))], false)),
-            None
-        );
-        assert_eq!(
-            shape(col("sym").is_null()),
-            Some(vec![vec![t("sym", Op::IsNull, 1)]])
-        );
+        assert_eq!(shape(col("ts").in_list(vec![lit(1i64), lit(ScalarValue::Int64(None))], false)), None);
+        assert_eq!(shape(col("sym").is_null()), Some(vec![vec![t("sym", Op::IsNull, 1)]]));
     }
 
     #[test]
@@ -605,21 +527,14 @@ mod tests {
             !col("ts").eq(lit(1i64)),
             col("ts").not_between(lit(1i64), lit(2i64)),
             col("ts").eq(lit(1i64)).or(col("f").eq(lit(1.0))),
-            Expr::Cast(datafusion::logical_expr::Cast::new(
-                Box::new(col("ts")),
-                arrow::datatypes::DataType::Utf8,
-            ))
-            .eq(lit("1")),
+            Expr::Cast(datafusion::logical_expr::Cast::new(Box::new(col("ts")), arrow::datatypes::DataType::Utf8)).eq(lit("1")),
         ];
         for filter in unsupported {
             assert_eq!(shape(filter.clone()), None, "{filter}");
         }
         // An AND with an unsupported side is not pushed; DataFusion splits top-level ANDs
         // into separate filters before asking.
-        assert_eq!(
-            shape(col("ts").eq(lit(1i64)).and(col("f").gt(lit(0.0)))),
-            None
-        );
+        assert_eq!(shape(col("ts").eq(lit(1i64)).and(col("f").gt(lit(0.0)))), None);
     }
 
     #[test]
@@ -642,19 +557,14 @@ mod tests {
                 sent_tx.send(batches).unwrap();
                 futures::future::pending::<()>().await;
             });
-            let stream = Forwarded {
-                receiver,
-                task: Some(task),
-            };
+            let stream = Forwarded { receiver, task: Some(task) };
             // The channel holds 2 batches plus 1 per sender, so the third send waits.
             let reached = batches.min(2);
             while sent_rx.recv_timeout(Duration::from_secs(10)).unwrap() < reached {}
             drop(stream);
             let (done_tx, done_rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                done_tx
-                    .send(futures::executor::block_on(aborted).is_err())
-                    .unwrap();
+                done_tx.send(futures::executor::block_on(aborted).is_err()).unwrap();
             });
             assert!(done_rx.recv_timeout(Duration::from_secs(10)).unwrap());
         }
@@ -671,10 +581,7 @@ mod tests {
                 }
                 panic!("boom");
             });
-            let stream = Forwarded {
-                receiver,
-                task: Some(task),
-            };
+            let stream = Forwarded { receiver, task: Some(task) };
             let items = runtime::block_on(stream.collect::<Vec<_>>()).unwrap();
             assert_eq!(items.len(), batches + 1);
             let message = items.last().unwrap().as_ref().unwrap_err().to_string();
@@ -692,9 +599,7 @@ mod tests {
         assert_eq!(shape(product(7)), None);
         // Nested inside an OR, the inner expansion is still checked.
         assert_eq!(shape(product(7).or(col("ts").eq(lit(1i64)))), None);
-        let wide = (0..65).fold(col("ts").eq(lit(-1i64)), |acc, k| {
-            acc.or(col("ts").eq(lit(k)))
-        });
+        let wide = (0..65).fold(col("ts").eq(lit(-1i64)), |acc, k| acc.or(col("ts").eq(lit(k))));
         assert_eq!(shape(wide), None);
     }
 }

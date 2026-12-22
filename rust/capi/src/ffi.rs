@@ -15,10 +15,7 @@ use gamma_lake::arrow::error::ArrowError;
 use gamma_lake::arrow::ffi::{from_ffi, FFI_ArrowArray, FFI_ArrowSchema};
 use gamma_lake::arrow::ffi_stream::{ArrowArrayStreamReader, FFI_ArrowArrayStream};
 use gamma_lake::arrow::record_batch::{RecordBatch, RecordBatchReader};
-use gamma_lake::{
-    AddOptions, Annotation, BatchStream, DeltaOptions, DeltaStore, Dnf, Error, Lake, LakeOptions,
-    Op, OverlapMode, SignalType, Term,
-};
+use gamma_lake::{AddOptions, Annotation, BatchStream, DeltaOptions, DeltaStore, Dnf, Error, Lake, LakeOptions, Op, OverlapMode, SignalType, Term};
 
 /// Status codes returned by fallible functions.
 pub const GAMMA_LAKE_OK: i32 = 0;
@@ -153,8 +150,7 @@ pub struct GammaLakeOptions {
 /// Smallest `struct_size` accepted for each options struct: the end of its last field in ABI
 /// 0.2, the first released ABI. Later versions append fields after the previous `sizeof`, so
 /// these never change.
-const ADD_OPTIONS_MIN_SIZE: usize =
-    offset_of!(GammaLakeAddOptions, reject_new_index_values) + size_of::<i32>();
+const ADD_OPTIONS_MIN_SIZE: usize = offset_of!(GammaLakeAddOptions, reject_new_index_values) + size_of::<i32>();
 const OPTIONS_MIN_SIZE: usize = offset_of!(GammaLakeOptions, memory_limit) + size_of::<u64>();
 
 /// One comparison between a column and literal values, held in a single Arrow array.
@@ -213,9 +209,7 @@ fn status(error: &Error) -> i32 {
         Error::Integrity { .. } => GAMMA_LAKE_ERR_INTEGRITY,
         Error::Forked => GAMMA_LAKE_ERR_FORKED,
         // Lakes opened through the C ABI have no `LakeOptions::lock`.
-        Error::Lock { .. } | Error::Store(_) | Error::DataFusion(_) | Error::Arrow(_) => {
-            GAMMA_LAKE_ERR_ENGINE
-        }
+        Error::Lock { .. } | Error::Store(_) | Error::DataFusion(_) | Error::Arrow(_) => GAMMA_LAKE_ERR_ENGINE,
         _ => GAMMA_LAKE_ERR_ENGINE,
     }
 }
@@ -249,10 +243,7 @@ fn guard(body: impl FnOnce() -> Result<(), Error>) -> i32 {
             status(&e)
         }
         Err(payload) => {
-            set_last_error(&format!(
-                "internal error: {}",
-                panic_message(payload.as_ref())
-            ));
+            set_last_error(&format!("internal error: {}", panic_message(payload.as_ref())));
             GAMMA_LAKE_ERR_INTERNAL
         }
     }
@@ -274,16 +265,10 @@ unsafe fn string<'a>(ptr: *const c_char, what: &str) -> Result<&'a str, Error> {
     if ptr.is_null() {
         return Err(invalid(&format!("{what} is NULL")));
     }
-    CStr::from_ptr(ptr)
-        .to_str()
-        .map_err(|_| invalid(&format!("{what} is not valid UTF-8")))
+    CStr::from_ptr(ptr).to_str().map_err(|_| invalid(&format!("{what} is not valid UTF-8")))
 }
 
-unsafe fn strings<'a>(
-    ptr: *const *const c_char,
-    n: usize,
-    what: &str,
-) -> Result<Vec<&'a str>, Error> {
+unsafe fn strings<'a>(ptr: *const *const c_char, n: usize, what: &str) -> Result<Vec<&'a str>, Error> {
     if n == 0 {
         return Ok(vec![]);
     }
@@ -330,11 +315,9 @@ unsafe fn take_literals(predicate: *const GammaLakePredicate) -> Vec<Vec<Literal
             std::slice::from_raw_parts(c.terms, c.n_terms)
                 .iter()
                 .map(|t| {
-                    let array = (!t.values.is_null() && !(*t.values).is_released())
-                        .then(|| FFI_ArrowArray::from_raw(t.values));
-                    let schema = (!t.values_schema.is_null()
-                        && (*t.values_schema).release.is_some())
-                    .then(|| FFI_ArrowSchema::from_raw(t.values_schema));
+                    let array = (!t.values.is_null() && !(*t.values).is_released()).then(|| FFI_ArrowArray::from_raw(t.values));
+                    let schema =
+                        (!t.values_schema.is_null() && (*t.values_schema).release.is_some()).then(|| FFI_ArrowSchema::from_raw(t.values_schema));
                     (array, schema)
                 })
                 .collect()
@@ -350,23 +333,14 @@ fn owned(data: &ArrayData) -> Result<ArrayData, ArrowError> {
         .into_builder()
         .buffers(data.buffers().iter().map(copy).collect())
         .nulls(
-            data.nulls().map(|n| {
-                NullBuffer::new(BooleanBuffer::new(copy(n.buffer()), n.offset(), n.len()))
-            }),
+            data.nulls()
+                .map(|n| NullBuffer::new(BooleanBuffer::new(copy(n.buffer()), n.offset(), n.len()))),
         )
-        .child_data(
-            data.child_data()
-                .iter()
-                .map(owned)
-                .collect::<Result<_, _>>()?,
-        )
+        .child_data(data.child_data().iter().map(owned).collect::<Result<_, _>>()?)
         .build()
 }
 
-unsafe fn dnf(
-    predicate: *const GammaLakePredicate,
-    literals: Vec<Vec<Literals>>,
-) -> Result<Dnf, Error> {
+unsafe fn dnf(predicate: *const GammaLakePredicate, literals: Vec<Vec<Literals>>) -> Result<Dnf, Error> {
     if predicate.is_null() {
         return Ok(Dnf::default());
     }
@@ -400,9 +374,7 @@ unsafe fn dnf(
 }
 
 unsafe fn lake_ref<'a>(lake: *const GammaLake) -> Result<&'a Lake, Error> {
-    lake.as_ref()
-        .map(|l| &l.0)
-        .ok_or_else(|| invalid("lake is NULL"))
+    lake.as_ref().map(|l| &l.0).ok_or_else(|| invalid("lake is NULL"))
 }
 
 /// A reader whose panics become errors, since arrow calls `next` from the exported stream's
@@ -422,9 +394,7 @@ impl<R: Iterator<Item = Result<RecordBatch, ArrowError>>> Iterator for CatchUnwi
         catch_unwind(AssertUnwindSafe(|| self.reader.next())).unwrap_or_else(|payload| {
             self.panicked = true;
             let message = format!("internal error: {}", panic_message(payload.as_ref()));
-            Some(Err(ArrowError::ExternalError(
-                message.replace('\0', "\\0").into(),
-            )))
+            Some(Err(ArrowError::ExternalError(message.replace('\0', "\\0").into())))
         })
     }
 }
@@ -436,13 +406,7 @@ impl<R: RecordBatchReader> RecordBatchReader for CatchUnwind<R> {
 }
 
 unsafe fn export(reader: impl RecordBatchReader + Send + 'static, out: *mut FFI_ArrowArrayStream) {
-    std::ptr::write(
-        out,
-        FFI_ArrowArrayStream::new(Box::new(CatchUnwind {
-            reader,
-            panicked: false,
-        })),
-    );
+    std::ptr::write(out, FFI_ArrowArrayStream::new(Box::new(CatchUnwind { reader, panicked: false })));
 }
 
 /// Shared shape of the stream-returning entry points.
@@ -476,11 +440,7 @@ pub extern "C" fn gamma_lake_last_error() -> *const c_char {
 /// may be NULL for the default ("timestamp"). On success *out receives a handle to pass to
 /// gamma_lake_close.
 #[no_mangle]
-pub unsafe extern "C" fn gamma_lake_open(
-    base_path: *const c_char,
-    primary_sort_key: *const c_char,
-    out: *mut *mut GammaLake,
-) -> i32 {
+pub unsafe extern "C" fn gamma_lake_open(base_path: *const c_char, primary_sort_key: *const c_char, out: *mut *mut GammaLake) -> i32 {
     guard(|| {
         let mut options = LakeOptions::default();
         if !primary_sort_key.is_null() {
@@ -492,19 +452,11 @@ pub unsafe extern "C" fn gamma_lake_open(
 
 /// As gamma_lake_open, with every option of GammaLakeOptions. options may be NULL.
 #[no_mangle]
-pub unsafe extern "C" fn gamma_lake_open_with_options(
-    base_path: *const c_char,
-    options: *const GammaLakeOptions,
-    out: *mut *mut GammaLake,
-) -> i32 {
+pub unsafe extern "C" fn gamma_lake_open_with_options(base_path: *const c_char, options: *const GammaLakeOptions, out: *mut *mut GammaLake) -> i32 {
     guard(|| open(base_path, lake_options(options)?, out))
 }
 
-unsafe fn open(
-    base_path: *const c_char,
-    (options, delta): (LakeOptions, DeltaOptions),
-    out: *mut *mut GammaLake,
-) -> Result<(), Error> {
+unsafe fn open(base_path: *const c_char, (options, delta): (LakeOptions, DeltaOptions), out: *mut *mut GammaLake) -> Result<(), Error> {
     if out.is_null() {
         return Err(invalid("out is NULL"));
     }
@@ -515,9 +467,7 @@ unsafe fn open(
 }
 
 /// Moves the caller's stream in, leaving it released, and reads every batch.
-unsafe fn take_stream(
-    stream: *mut FFI_ArrowArrayStream,
-) -> Option<Result<Vec<RecordBatch>, Error>> {
+unsafe fn take_stream(stream: *mut FFI_ArrowArrayStream) -> Option<Result<Vec<RecordBatch>, Error>> {
     if stream.is_null() || (*stream).release.is_none() {
         return None;
     }
@@ -540,55 +490,27 @@ unsafe fn read_versioned<T>(ptr: *const T, min_size: usize) -> Result<Option<T>,
     }
     let size = std::ptr::read_unaligned(ptr.cast::<usize>());
     if size < min_size {
-        return Err(invalid(&format!(
-            "options.struct_size is {size}, expected at least {min_size}"
-        )));
+        return Err(invalid(&format!("options.struct_size is {size}, expected at least {min_size}")));
     }
     let mut out = std::mem::MaybeUninit::<T>::zeroed();
-    std::ptr::copy_nonoverlapping(
-        ptr.cast::<u8>(),
-        out.as_mut_ptr().cast::<u8>(),
-        size.min(std::mem::size_of::<T>()),
-    );
+    std::ptr::copy_nonoverlapping(ptr.cast::<u8>(), out.as_mut_ptr().cast::<u8>(), size.min(std::mem::size_of::<T>()));
     Ok(Some(out.assume_init()))
 }
 
 /// The lake and Delta store options `options` describe.
-unsafe fn lake_options(
-    options: *const GammaLakeOptions,
-) -> Result<(LakeOptions, DeltaOptions), Error> {
+unsafe fn lake_options(options: *const GammaLakeOptions) -> Result<(LakeOptions, DeltaOptions), Error> {
     let mut out = LakeOptions::default();
     let mut delta = DeltaOptions::default();
     let Some(o) = read_versioned(options, OPTIONS_MIN_SIZE)? else {
         return Ok((out, delta));
     };
     for (field, ptr, what) in [
-        (
-            &mut out.primary_sort_key,
-            o.primary_sort_key,
-            "options.primary_sort_key",
-        ),
+        (&mut out.primary_sort_key, o.primary_sort_key, "options.primary_sort_key"),
         (&mut out.index_path, o.index_path, "options.index_path"),
-        (
-            &mut out.feature_metadata_path,
-            o.feature_metadata_path,
-            "options.feature_metadata_path",
-        ),
-        (
-            &mut out.table_metadata_path,
-            o.table_metadata_path,
-            "options.table_metadata_path",
-        ),
-        (
-            &mut out.transaction_log_path,
-            o.transaction_log_path,
-            "options.transaction_log_path",
-        ),
-        (
-            &mut out.table_name_prefix,
-            o.table_name_prefix,
-            "options.table_name_prefix",
-        ),
+        (&mut out.feature_metadata_path, o.feature_metadata_path, "options.feature_metadata_path"),
+        (&mut out.table_metadata_path, o.table_metadata_path, "options.table_metadata_path"),
+        (&mut out.transaction_log_path, o.transaction_log_path, "options.transaction_log_path"),
+        (&mut out.table_name_prefix, o.table_name_prefix, "options.table_name_prefix"),
         (&mut delta.compression, o.compression, "options.compression"),
     ] {
         if !ptr.is_null() {
@@ -599,15 +521,11 @@ unsafe fn lake_options(
         delta.target_file_size = o.target_file_size;
     }
     if o.batch_size != 0 {
-        out.batch_size = usize::try_from(o.batch_size)
-            .map_err(|_| invalid("options.batch_size does not fit in size_t"))?;
+        out.batch_size = usize::try_from(o.batch_size).map_err(|_| invalid("options.batch_size does not fit in size_t"))?;
     }
     out.validate = o.validate != 0;
     if o.memory_limit != 0 {
-        out.memory_limit = Some(
-            usize::try_from(o.memory_limit)
-                .map_err(|_| invalid("options.memory_limit does not fit in size_t"))?,
-        );
+        out.memory_limit = Some(usize::try_from(o.memory_limit).map_err(|_| invalid("options.memory_limit does not fit in size_t"))?);
     }
     if o.n_storage_options > 0 {
         if o.storage_option_keys.is_null() || o.storage_option_values.is_null() {
@@ -629,9 +547,7 @@ unsafe fn lake_options(
                 .map_err(|_| invalid(&format!("storage option {key:?} is not UTF-8")))?
                 .to_string();
             if delta.storage_options.insert(key.clone(), value).is_some() {
-                return Err(invalid(&format!(
-                    "storage option {key:?} appears twice (at index {i})"
-                )));
+                return Err(invalid(&format!("storage option {key:?} appears twice (at index {i})")));
             }
         }
     }
@@ -738,11 +654,7 @@ unsafe fn create(
 /// means another writer committed to a table after this write read it; the write can be run
 /// again.
 #[no_mangle]
-pub unsafe extern "C" fn gamma_lake_add(
-    lake: *const GammaLake,
-    input: *mut FFI_ArrowArrayStream,
-    options: *const GammaLakeAddOptions,
-) -> i32 {
+pub unsafe extern "C" fn gamma_lake_add(lake: *const GammaLake, input: *mut FFI_ArrowArrayStream, options: *const GammaLakeAddOptions) -> i32 {
     guard(|| {
         let batches = take_stream(input);
         let options = add_options(options)?;
@@ -754,10 +666,7 @@ pub unsafe extern "C" fn gamma_lake_add(
 
 /// Adds the sort keys of input to the index without features. Other columns are ignored.
 #[no_mangle]
-pub unsafe extern "C" fn gamma_lake_add_index_rows(
-    lake: *const GammaLake,
-    input: *mut FFI_ArrowArrayStream,
-) -> i32 {
+pub unsafe extern "C" fn gamma_lake_add_index_rows(lake: *const GammaLake, input: *mut FFI_ArrowArrayStream) -> i32 {
     guard(|| {
         let batches = take_stream(input);
         let lake = lake_ref(lake)?;
@@ -776,10 +685,7 @@ pub unsafe extern "C" fn gamma_lake_close(lake: *mut GammaLake) {
 
 /// Writes the index schema, whose fields are the sort keys, to *out. The caller releases it.
 #[no_mangle]
-pub unsafe extern "C" fn gamma_lake_sort_keys(
-    lake: *const GammaLake,
-    out: *mut FFI_ArrowSchema,
-) -> i32 {
+pub unsafe extern "C" fn gamma_lake_sort_keys(lake: *const GammaLake, out: *mut FFI_ArrowSchema) -> i32 {
     guard(|| {
         if out.is_null() {
             return Err(invalid("out is NULL"));
@@ -825,20 +731,13 @@ pub unsafe extern "C" fn gamma_lake_transaction_log(
 
 /// Rows of the index matching predicate, in no particular order.
 #[no_mangle]
-pub unsafe extern "C" fn gamma_lake_index(
-    lake: *const GammaLake,
-    predicate: *const GammaLakePredicate,
-    out: *mut FFI_ArrowArrayStream,
-) -> i32 {
+pub unsafe extern "C" fn gamma_lake_index(lake: *const GammaLake, predicate: *const GammaLakePredicate, out: *mut FFI_ArrowArrayStream) -> i32 {
     stream_call(lake, predicate, out, |l, d| l.index(d))
 }
 
 /// The feature metadata row of the highest version of each feature.
 #[no_mangle]
-pub unsafe extern "C" fn gamma_lake_latest_features(
-    lake: *const GammaLake,
-    out: *mut FFI_ArrowArrayStream,
-) -> i32 {
+pub unsafe extern "C" fn gamma_lake_latest_features(lake: *const GammaLake, out: *mut FFI_ArrowArrayStream) -> i32 {
     stream_call(lake, std::ptr::null(), out, |l, _| l.latest_features())
 }
 
@@ -887,11 +786,7 @@ pub unsafe extern "C" fn gamma_lake_read_versions(
         if n > 0 && versions.is_null() {
             return Err(invalid("versions is NULL"));
         }
-        let versions = if n == 0 {
-            &[][..]
-        } else {
-            std::slice::from_raw_parts(versions, n)
-        };
+        let versions = if n == 0 { &[][..] } else { std::slice::from_raw_parts(versions, n) };
         let pairs: Vec<(&str, i64)> = features.into_iter().zip(versions.iter().copied()).collect();
         l.read_versions(&pairs, d)
     })
@@ -912,11 +807,7 @@ pub unsafe extern "C" fn gamma_lake_annotate(
     n_tags: usize,
 ) -> i32 {
     guard(|| {
-        let optional = |ptr: *const c_char, what| {
-            (!ptr.is_null())
-                .then(|| string(ptr, what).map(str::to_string))
-                .transpose()
-        };
+        let optional = |ptr: *const c_char, what| (!ptr.is_null()).then(|| string(ptr, what).map(str::to_string)).transpose();
         let tags = if tags.is_null() && n_tags == 0 {
             None
         } else {
@@ -990,29 +881,14 @@ mod tests {
         let header = include_str!("../include/gamma_lake.h");
         let constants = [
             ("GAMMA_LAKE_OK", GAMMA_LAKE_OK),
-            (
-                "GAMMA_LAKE_ERR_INVALID_ARGUMENT",
-                GAMMA_LAKE_ERR_INVALID_ARGUMENT,
-            ),
-            (
-                "GAMMA_LAKE_ERR_NOT_INITIALIZED",
-                GAMMA_LAKE_ERR_NOT_INITIALIZED,
-            ),
-            (
-                "GAMMA_LAKE_ERR_MISSING_FEATURES",
-                GAMMA_LAKE_ERR_MISSING_FEATURES,
-            ),
+            ("GAMMA_LAKE_ERR_INVALID_ARGUMENT", GAMMA_LAKE_ERR_INVALID_ARGUMENT),
+            ("GAMMA_LAKE_ERR_NOT_INITIALIZED", GAMMA_LAKE_ERR_NOT_INITIALIZED),
+            ("GAMMA_LAKE_ERR_MISSING_FEATURES", GAMMA_LAKE_ERR_MISSING_FEATURES),
             ("GAMMA_LAKE_ERR_UNSUPPORTED", GAMMA_LAKE_ERR_UNSUPPORTED),
-            (
-                "GAMMA_LAKE_ERR_INVALID_PREDICATE",
-                GAMMA_LAKE_ERR_INVALID_PREDICATE,
-            ),
+            ("GAMMA_LAKE_ERR_INVALID_PREDICATE", GAMMA_LAKE_ERR_INVALID_PREDICATE),
             ("GAMMA_LAKE_ERR_INTEGRITY", GAMMA_LAKE_ERR_INTEGRITY),
             ("GAMMA_LAKE_ERR_ENGINE", GAMMA_LAKE_ERR_ENGINE),
-            (
-                "GAMMA_LAKE_ERR_MISREGISTERED_TARGETS",
-                GAMMA_LAKE_ERR_MISREGISTERED_TARGETS,
-            ),
+            ("GAMMA_LAKE_ERR_MISREGISTERED_TARGETS", GAMMA_LAKE_ERR_MISREGISTERED_TARGETS),
             ("GAMMA_LAKE_ERR_WRITE", GAMMA_LAKE_ERR_WRITE),
             ("GAMMA_LAKE_ERR_CONFLICT", GAMMA_LAKE_ERR_CONFLICT),
             ("GAMMA_LAKE_ERR_FORKED", GAMMA_LAKE_ERR_FORKED),
@@ -1036,11 +912,7 @@ mod tests {
         ];
         for (name, value) in constants {
             let define = format!("#define {name} {value}\n");
-            assert!(
-                header.contains(&define),
-                "header is missing `{}`",
-                define.trim()
-            );
+            assert!(header.contains(&define), "header is missing `{}`", define.trim());
         }
     }
 
@@ -1113,10 +985,7 @@ mod tests {
             ),
             ("date", "i", "fm", "tm", "tl", "t_", "snappy")
         );
-        assert_eq!(
-            (delta.target_file_size, got.batch_size, got.validate),
-            (7, 3, true)
-        );
+        assert_eq!((delta.target_file_size, got.batch_size, got.validate), (7, 3, true));
 
         let defaults = unsafe { lake_options(std::ptr::null()) }.unwrap();
         let zeroed = GammaLakeOptions {
@@ -1148,18 +1017,13 @@ mod tests {
         use gamma_lake::arrow::array::{Array, DictionaryArray};
         use gamma_lake::arrow::datatypes::Int32Type;
 
-        let dictionary: DictionaryArray<Int32Type> = vec![Some("a"), None, Some("b"), Some("a")]
-            .into_iter()
-            .collect();
+        let dictionary: DictionaryArray<Int32Type> = vec![Some("a"), None, Some("b"), Some("a")].into_iter().collect();
         let data = dictionary.slice(1, 3).into_data();
         let copy = owned(&data).unwrap();
         assert_eq!(copy, data);
         let values = |d: &ArrayData| d.child_data()[0].buffers()[1].as_ptr();
         assert_ne!(values(&copy), values(&data));
-        assert_ne!(
-            copy.nulls().unwrap().buffer().as_ptr(),
-            data.nulls().unwrap().buffer().as_ptr()
-        );
+        assert_ne!(copy.nulls().unwrap().buffer().as_ptr(), data.nulls().unwrap().buffer().as_ptr());
     }
 
     #[test]
@@ -1187,10 +1051,7 @@ mod tests {
         let message = message.to_str().unwrap();
         assert!(message.contains("reader exploded"), "{message}");
         // The stream ends after a panic.
-        assert_eq!(
-            unsafe { (stream.get_next.unwrap())(&mut stream, &mut batch) },
-            0
-        );
+        assert_eq!(unsafe { (stream.get_next.unwrap())(&mut stream, &mut batch) }, 0);
         assert!(batch.is_released());
         unsafe { (stream.release.unwrap())(&mut stream) };
     }
@@ -1211,10 +1072,7 @@ mod tests {
             values: &mut array,
             values_schema: &mut schema,
         };
-        let conjunction = GammaLakeConjunction {
-            terms: &term,
-            n_terms: 1,
-        };
+        let conjunction = GammaLakeConjunction { terms: &term, n_terms: 1 };
         let predicate = GammaLakePredicate {
             conjunctions: &conjunction,
             n_conjunctions: 1,

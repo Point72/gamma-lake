@@ -22,13 +22,7 @@ const ATTEMPTS: usize = 10;
 /// Schema of a new transaction log.
 pub(crate) fn schema() -> SchemaRef {
     let string = |name| Field::new(name, DataType::Utf8, true);
-    let time = |name| {
-        Field::new(
-            name,
-            DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
-            true,
-        )
-    };
+    let time = |name| Field::new(name, DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())), true);
     Arc::new(Schema::new(vec![
         string("transaction_id"),
         string("status"),
@@ -62,11 +56,7 @@ impl Status {
 /// The phase, tables that may hold the write and cause of `error`, a failed write or undo.
 fn parts(error: Error) -> (String, Vec<String>, Box<Error>) {
     match error {
-        Error::Write {
-            phase,
-            committed,
-            source,
-        } => (phase, committed, source),
+        Error::Write { phase, committed, source } => (phase, committed, source),
         error => ("writing".to_string(), vec![], Box::new(error)),
     }
 }
@@ -144,11 +134,7 @@ impl Lake {
                 self.log(tx, Status::RolledBack, Some(&message)).await.ok();
                 match error {
                     // As if nothing had been committed; see `commit`.
-                    Error::Write {
-                        phase,
-                        committed,
-                        source,
-                    } if !committed.is_empty() || undone => match *source {
+                    Error::Write { phase, committed, source } if !committed.is_empty() || undone => match *source {
                         conflict @ Error::Conflict { .. } => conflict,
                         source => Error::Write {
                             phase: format!("{phase} (rolled back)"),
@@ -171,9 +157,7 @@ impl Lake {
                 let (undoing, held, cause) = parts(e);
                 let (phase, committed, source) = parts(error);
                 Error::Write {
-                    phase: format!(
-                        "{undoing}, rolling back a write that failed while {phase}: {source}"
-                    ),
+                    phase: format!("{undoing}, rolling back a write that failed while {phase}: {source}"),
                     committed: union(committed, held),
                     source: cause,
                 }
@@ -196,12 +180,7 @@ impl Lake {
                 let reason = format!("the store does not number the versions of table {addr}");
                 return Ok(Undo::Refused(reason, all()));
             };
-            let check = async {
-                self.table(addr)
-                    .await?
-                    .check_revert(commits.tag(), read)
-                    .await
-            };
+            let check = async { self.table(addr).await?.check_revert(commits.tag(), read).await };
             match check.await {
                 Ok(()) => reads.push(read),
                 Err(Error::Store(e)) if e.is::<Entangled>() => {
@@ -247,9 +226,7 @@ impl Lake {
         let error: Option<String> = error.map(|e| e.chars().take(MAX_ERROR_CHARS).collect());
         let row = || {
             let string = |s: Option<&str>| Arc::new(StringArray::from(vec![s])) as ArrayRef;
-            let time = |t: i64| {
-                Arc::new(TimestampMicrosecondArray::from(vec![t]).with_timezone("UTC")) as ArrayRef
-            };
+            let time = |t: i64| Arc::new(TimestampMicrosecondArray::from(vec![t]).with_timezone("UTC")) as ArrayRef;
             HashMap::from([
                 ("transaction_id", string(Some(tx.id))),
                 ("status", string(Some(status.as_str()))),
@@ -269,17 +246,10 @@ impl Lake {
                 }
                 None => {
                     let batch = assemble(&schema(), row(), 1, path)?;
-                    let created = self
-                        .store
-                        .create(path, batch, &CreateOptions::default())
-                        .await;
+                    let created = self.store.create(path, batch, &CreateOptions::default()).await;
                     // Another writer may have created the log first.
                     match created {
-                        Err(_) if attempt < ATTEMPTS && self.store.open(path).await?.is_some() => {
-                            Err(Error::Conflict {
-                                table: path.clone(),
-                            })
-                        }
+                        Err(_) if attempt < ATTEMPTS && self.store.open(path).await?.is_some() => Err(Error::Conflict { table: path.clone() }),
                         result => result,
                     }
                 }
@@ -338,10 +308,7 @@ mod tests {
     }
 
     fn lake(lock: &Arc<Failing>, store: &MemoryStore, log: &str) -> Lake {
-        let index = Schema::new(vec![
-            Field::new("ts", DataType::Int64, true),
-            Field::new("sym", DataType::Utf8, true),
-        ]);
+        let index = Schema::new(vec![Field::new("ts", DataType::Int64, true), Field::new("sym", DataType::Utf8, true)]);
         let options = LakeOptions {
             primary_sort_key: "ts".into(),
             transaction_log_path: log.into(),
@@ -408,10 +375,7 @@ mod tests {
         assert_eq!(statuses(&lake), ["pending", "success"]);
         let ids = strings(&log, "transaction_id");
         assert!(ids[0].is_some() && ids[0] == ids[1]);
-        assert_eq!(
-            strings(&log, "owner"),
-            [Some("me".into()), Some("me".into())]
-        );
+        assert_eq!(strings(&log, "owner"), [Some("me".into()), Some("me".into())]);
         let signal = Some("feature".to_string());
         assert_eq!(strings(&log, "signal_type"), [signal.clone(), signal]);
         assert_eq!(strings(&log, "error"), [None, None]);
@@ -433,12 +397,7 @@ mod tests {
         // The write appends to the table of `f`, then cannot lock the index.
         lock.fail("index", &[true]);
         let err = add(&lake, &[3, 4], 2.0).unwrap_err();
-        let Error::Write {
-            phase,
-            committed,
-            source,
-        } = &err
-        else {
+        let Error::Write { phase, committed, source } = &err else {
             panic!("{err}");
         };
         assert_eq!(phase, "writing table index (rolled back)");
@@ -460,10 +419,7 @@ mod tests {
         let lake = lake(&lock, &MemoryStore::new(), "transaction_log");
         lock.fail("feature_metadata", &[true]);
         let err = add(&lake, &[1, 2], 1.0).unwrap_err();
-        assert!(
-            matches!(&err, Error::Write { committed, .. } if committed.is_empty()),
-            "{err}"
-        );
+        assert!(matches!(&err, Error::Write { committed, .. } if committed.is_empty()), "{err}");
         assert_eq!(collect(lake.index(&Dnf::default()).unwrap()).num_rows(), 0);
         assert!(lake.read(&["f"], &[], &Dnf::default()).is_err());
 
@@ -482,12 +438,7 @@ mod tests {
         lock.fail("table_metadata", &[true]);
         lock.fail("index", &[false, true]);
         let err = add(&lake, &[3, 4], 2.0).unwrap_err();
-        let Error::Write {
-            phase,
-            committed,
-            source,
-        } = &err
-        else {
+        let Error::Write { phase, committed, source } = &err else {
             panic!("{err}");
         };
         let expected = "restoring table index, rolling back a write that failed while writing \
@@ -501,13 +452,7 @@ mod tests {
     fn index_ts(lake: &Lake) -> Vec<i64> {
         let index = collect(lake.index(&Dnf::default()).unwrap());
         let ts = index.column_by_name("ts").unwrap();
-        let mut ts: Vec<i64> = ts
-            .as_any()
-            .downcast_ref::<Int64Array>()
-            .unwrap()
-            .iter()
-            .flatten()
-            .collect();
+        let mut ts: Vec<i64> = ts.as_any().downcast_ref::<Int64Array>().unwrap().iter().flatten().collect();
         ts.sort();
         ts
     }
@@ -547,9 +492,7 @@ mod tests {
                 source: Box::new(Error::InvalidArgument("boom".into())),
             })
         };
-        block_on(lake.transaction("me", "feature", &commits, body))
-            .unwrap()
-            .unwrap_err()
+        block_on(lake.transaction("me", "feature", &commits, body)).unwrap().unwrap_err()
     }
 
     #[test]
@@ -576,16 +519,10 @@ mod tests {
             let read = index.version();
             index.append(row(8)).await?;
             // As a Delta commit whose checkpoint fails after it landed.
-            commits.count(
-                path,
-                read,
-                Err::<(), _>(Error::Store("checkpoint failed".into())),
-            )?;
+            commits.count(path, read, Err::<(), _>(Error::Store("checkpoint failed".into())))?;
             Ok(vec![])
         };
-        let err = block_on(lake.transaction("me", "feature", &commits, body))
-            .unwrap()
-            .unwrap_err();
+        let err = block_on(lake.transaction("me", "feature", &commits, body)).unwrap().unwrap_err();
         assert!(matches!(err, Error::Store(_)), "{err}");
         assert_eq!(index_ts(&lake), [1, 2]);
         assert_eq!(statuses(&lake)[2..], ["pending", "failed", "rolled_back"]);
@@ -596,16 +533,10 @@ mod tests {
         let lake = lake(&Arc::default(), &MemoryStore::new(), "transaction_log");
         add(&lake, &[1, 2], 1.0).unwrap();
         let err = fail_appending(&lake, None, Some(Other::Merge(9)));
-        let Error::Write {
-            phase, committed, ..
-        } = &err
-        else {
+        let Error::Write { phase, committed, .. } = &err else {
             panic!("{err}");
         };
-        assert!(
-            phase.starts_with("testing (not rolled back: version"),
-            "{err}"
-        );
+        assert!(phase.starts_with("testing (not rolled back: version"), "{err}");
         assert!(phase.contains("rewrote what this write committed"), "{err}");
         assert_eq!(committed, std::slice::from_ref(&lake.options.index_path));
         assert_eq!(index_ts(&lake), [1, 2, 8, 9]);
@@ -617,9 +548,7 @@ mod tests {
         let lake = lake(&Arc::default(), &MemoryStore::new(), "transaction_log");
         add(&lake, &[1, 2], 1.0).unwrap();
         let (index, other) = (lake.options.index_path.clone(), "other".to_string());
-        block_on(lake.store.create(&other, row(1), &CreateOptions::default()))
-            .unwrap()
-            .unwrap();
+        block_on(lake.store.create(&other, row(1), &CreateOptions::default())).unwrap().unwrap();
         let commits = Commits::default();
         // Commits to the index, then to `other`; another writer then rewrites the index.
         let body = async {
@@ -635,9 +564,7 @@ mod tests {
                 source: Box::new(Error::InvalidArgument("boom".into())),
             })
         };
-        let err = block_on(lake.transaction("me", "feature", &commits, body))
-            .unwrap()
-            .unwrap_err();
+        let err = block_on(lake.transaction("me", "feature", &commits, body)).unwrap().unwrap_err();
         assert!(err.to_string().contains("not rolled back"), "{err}");
         assert_eq!(index_ts(&lake), [1, 2, 8, 9]);
         let other = block_on(lake.table(&other)).unwrap().unwrap();
