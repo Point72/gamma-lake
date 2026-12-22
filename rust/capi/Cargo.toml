@@ -18,6 +18,9 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 gamma_lake = { path = "..", version = "0.2.0", default-features = false }
+# DataFusion's FFI, for gamma_lake_feature_table_provider. It must match the DataFusion version of
+# gamma_lake (through deltalake).
+datafusion-ffi = "=55.2.0"
 
 [features]
 default = ["s3"]
