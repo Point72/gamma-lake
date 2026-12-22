@@ -26,6 +26,10 @@ default = ["s3"]
 s3 = ["gamma_lake/s3"]
 azure = ["gamma_lake/azure"]
 gcs = ["gamma_lake/gcs"]
+# Gives the library its versioned soname on Linux and its install name on macOS. Crates that
+# embed this one in a cdylib of their own leave it off: cargo passes these link arguments to
+# every cdylib that depends on this crate.
+soname = []
 # Regenerates include/gamma_lake.h with cbindgen. Builds without it use the checked-in header.
 generate-header = ["dep:cbindgen"]
 

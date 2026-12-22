@@ -89,9 +89,11 @@ pub struct GammaLake(Lake);
 
 /// Moves `lake` into a handle for C callers, who close it with [`gamma_lake_close`].
 ///
-/// The handle may only be passed to the `gamma_lake_*` functions of the same linked copy of
-/// this library: a cdylib that embeds this crate and a separately loaded `libgamma_lake_capi`
-/// are different copies, and neither accepts the other's handles.
+/// A cdylib that depends on this crate exports the `gamma_lake_*` functions itself, and its C
+/// callers pass the handle to those. It must not be loaded into a process together with a
+/// separate `libgamma_lake_capi`: both define the same symbols, which of them a call reaches
+/// depends on link and load order, and a handle passed to the other copy is undefined
+/// behaviour. Such a cdylib leaves the `soname` feature off, or it takes this library's name.
 pub fn lake_into_handle(lake: Lake) -> *mut GammaLake {
     Box::into_raw(Box::new(GammaLake(lake)))
 }

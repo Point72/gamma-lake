@@ -10,12 +10,16 @@ fn main() {
     } else {
         format!("libgamma_lake_capi.so.{major}")
     };
-    match env::var("CARGO_CFG_TARGET_OS").as_deref() {
-        Ok("macos") => println!(
-            "cargo:rustc-cdylib-link-arg=-Wl,-install_name,@rpath/libgamma_lake_capi.dylib"
-        ),
-        Ok("linux") => println!("cargo:rustc-cdylib-link-arg=-Wl,-soname,{soname}"),
-        _ => {}
+    // Cargo also passes these link arguments to every cdylib that depends on this crate, which
+    // would then take this library's name, so they are behind the `soname` feature.
+    if env::var_os("CARGO_FEATURE_SONAME").is_some() {
+        match env::var("CARGO_CFG_TARGET_OS").as_deref() {
+            Ok("macos") => println!(
+                "cargo:rustc-cdylib-link-arg=-Wl,-install_name,@rpath/libgamma_lake_capi.dylib"
+            ),
+            Ok("linux") => println!("cargo:rustc-cdylib-link-arg=-Wl,-soname,{soname}"),
+            _ => {}
+        }
     }
     if env::var("CARGO_CFG_PANIC").as_deref() == Ok("abort") {
         println!(

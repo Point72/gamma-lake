@@ -7,11 +7,13 @@ data and stream interfaces.
 ## Building
 
 ```bash
-cargo build --release -p gamma_lake_capi
+cargo build --release -p gamma_lake_capi --features soname
 ```
 
 builds `libgamma_lake_capi.so` (`.dylib` on macOS) with the `s3` object store; the `azure` and `gcs` features add the
-others.
+others. The `soname` feature gives the library its versioned soname on Linux and its install name on macOS; crates that
+embed this one in a cdylib of their own leave it off, since cargo passes its link arguments to every cdylib that depends
+on this crate.
 
 ## Header and linking
 

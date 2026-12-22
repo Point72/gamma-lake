@@ -10,7 +10,7 @@ ship it.
 
 ```bash
 cd rust
-cargo build --release -p gamma_lake_capi
+cargo build --release -p gamma_lake_capi --features soname
 ```
 
 builds `target/release/libgamma_lake_capi.so` (`libgamma_lake_capi.dylib` on macOS; on Windows, which is untested,
@@ -24,14 +24,17 @@ and exceptions.
 cc -std=c11 -Irust/capi/include app.c -Lrust/target/release -lgamma_lake_capi -Wl,-rpath,$PWD/rust/target/release
 ```
 
-On macOS the library's install name is `@rpath/libgamma_lake_capi.dylib`. On Linux its soname is versioned:
+With the `soname` feature, which `make build` enables, the library's install name on macOS is
+`@rpath/libgamma_lake_capi.dylib`, and on Linux its soname is versioned:
 `libgamma_lake_capi.so.0.<minor>` while the major version is 0, since each minor version may change the ABI, so
 `libgamma_lake_capi.so.0.2` for 0.2.x. Cargo writes the library as `libgamma_lake_capi.so`; packagers install it under
 its soname, with `libgamma_lake_capi.so` as a symlink to it for linking, and programs linked against it load it by its
 soname.
 
 Rust libraries that add C functions of their own can turn a `gamma_lake::Lake` into a `GammaLake *` with
-`gamma_lake_capi::lake_into_handle`.
+`gamma_lake_capi::lake_into_handle`. A cdylib that depends on `gamma_lake_capi` this way leaves the `soname` feature
+off: cargo passes the link arguments of that feature to every cdylib that depends on the crate, so the cdylib would take
+the name of `libgamma_lake_capi`.
 
 ## Example
 
@@ -87,8 +90,10 @@ int main(void) {
   compiled against, so structs from older headers stay valid.
 - One `GammaLake` may be used from several threads; a stream is used by one thread at a time. Arrow callbacks passed in
   must not throw C++ exceptions or unwind.
-- A `GammaLake *` from `gamma_lake_capi::lake_into_handle` may only be passed to the functions of the same linked copy of
-  the library: a Rust cdylib that embeds the crate and a separately loaded `libgamma_lake_capi` are different copies.
+- A Rust cdylib that depends on `gamma_lake_capi` exports the `gamma_lake_*` functions itself, and its C callers pass
+  the handles of `gamma_lake_capi::lake_into_handle` to those, linking against the cdylib alone. Do not load it into a
+  process together with a separate `libgamma_lake_capi`: both define the same symbols, which of them a call reaches
+  depends on link and load order, and a handle passed to the other copy is undefined behaviour.
 
 `gamma_lake_abi_header_compatible()` asks the loaded library whether it serves the ABI version of the header the caller
 was built with; `gamma_lake_abi_version` reports the library's own. The ABI version is the crate version.
