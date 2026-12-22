@@ -11,6 +11,7 @@ mod error;
 mod expressions;
 mod joined;
 mod lake;
+mod lineage;
 mod lock;
 mod predicate;
 mod provider;

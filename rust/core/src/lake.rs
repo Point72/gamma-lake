@@ -50,6 +50,8 @@ pub struct LakeOptions {
     pub table_metadata_path: String,
     /// The transaction log, created by the first write when missing; see [`Lake::add`].
     pub transaction_log_path: String,
+    /// The lineage table, with a row for each write; created by the first write when missing.
+    pub lineage_path: String,
     /// Upper bound on rows per output batch.
     pub batch_size: usize,
     /// While reading, check that every feature table's sort keys match the index row by
@@ -72,6 +74,7 @@ impl std::fmt::Debug for LakeOptions {
             .field("feature_metadata_path", &self.feature_metadata_path)
             .field("table_metadata_path", &self.table_metadata_path)
             .field("transaction_log_path", &self.transaction_log_path)
+            .field("lineage_path", &self.lineage_path)
             .field("batch_size", &self.batch_size)
             .field("validate", &self.validate)
             .field("table_name_prefix", &self.table_name_prefix)
@@ -89,6 +92,7 @@ impl Default for LakeOptions {
             feature_metadata_path: "feature_metadata".into(),
             table_metadata_path: "table_metadata".into(),
             transaction_log_path: "transaction_log".into(),
+            lineage_path: "lineage".into(),
             batch_size: 65536,
             validate: false,
             table_name_prefix: String::new(),
@@ -954,7 +958,11 @@ impl Lake {
         block_on(async { self.scan_table(self.table(name).await?, dnf).await })?
     }
 
-    async fn scan_table(&self, table: Box<dyn StoredTable>, dnf: &Dnf) -> Result<BatchStream> {
+    pub(crate) async fn scan_table(
+        &self,
+        table: Box<dyn StoredTable>,
+        dnf: &Dnf,
+    ) -> Result<BatchStream> {
         let ctx = self.context()?;
         let df = normalize(scan_frame(&ctx, Arc::from(table), dnf, &[])?)?;
         Ok(BatchStream::from_plan(df.execute_stream().await?))

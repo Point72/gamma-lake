@@ -30,9 +30,10 @@ use datafusion::common::hash_utils::RandomState;
 use futures::{StreamExt, TryStreamExt};
 
 use crate::admin::Annotation;
-use crate::error::{integrity, unsupported, Error, Result};
+use crate::error::{after, integrity, unsupported, Error, Result};
 use crate::joined::AsOfParams;
 use crate::lake::{feature_rows, latest, string_column, FeatureRow, Lake, LakeOptions};
+use crate::lineage::{self, Record};
 use crate::lock::write_lock;
 use crate::predicate::{lossless_cast, Dnf, Op, Term};
 use crate::runtime::{block_on, threads};
@@ -113,6 +114,11 @@ pub struct AddOptions {
     /// Whether the write may add keys to the index. If not, a write whose input holds a key
     /// the index does not is rejected before anything is written.
     pub allow_new_index_values: bool,
+    /// Where the written data came from, recorded in the write's lineage row: a JSON object
+    /// whose `description`, `user` and `host` are strings, `knowledge_time` is microseconds
+    /// since the Unix epoch, `upstream_snapshots` is a list of strings and `sources`, `code`,
+    /// `run`, `parameters`, `tags` and `environment` are any JSON. Every key is optional.
+    pub lineage: Option<String>,
 }
 
 impl Default for AddOptions {
@@ -124,6 +130,7 @@ impl Default for AddOptions {
             feature_params: None,
             annotations: vec![],
             allow_new_index_values: true,
+            lineage: None,
         }
     }
 }
@@ -507,6 +514,12 @@ pub(crate) enum Action {
         table: Box<dyn StoredTable>,
         batch: RecordBatch,
     },
+    /// Appends `batch`, whose columns are the table's followed by new nullable ones, adding them.
+    Extend {
+        addr: String,
+        table: Box<dyn StoredTable>,
+        batch: RecordBatch,
+    },
     /// Creates the table with `batch` as its first version.
     Create { addr: String, batch: RecordBatch },
     /// Upserts `source` on the sort keys, updating only `features` of matched rows.
@@ -522,6 +535,7 @@ impl Action {
     fn addr(&self) -> &str {
         match self {
             Action::Append { addr, .. }
+            | Action::Extend { addr, .. }
             | Action::Create { addr, .. }
             | Action::Merge { addr, .. } => addr,
         }
@@ -799,6 +813,8 @@ impl Lake {
                     string("owner"),
                     string("signal_type"),
                     string("feature_params"),
+                    lineage::stamp_fields()[0].clone(),
+                    lineage::stamp_fields()[1].clone(),
                 ])),
             ),
             (
@@ -816,6 +832,10 @@ impl Lake {
             (
                 options.transaction_log_path.as_str(),
                 crate::transaction::schema(),
+            ),
+            (
+                options.lineage_path.as_str(),
+                lineage::schema(pk.data_type()),
             ),
         ];
         block_on(async {
@@ -902,13 +922,22 @@ impl Lake {
                 }
             }
         }
-        self.write(input, options)
+        self.write(input, options, "add")
     }
 
     /// Adds keys to the index without features.
     /// Non-key columns of `input` are ignored. Transactions are logged, rolled back and retried
     /// as in [`Lake::add`], with the owner and signal type of [`AddOptions::default`].
     pub fn add_index_rows(&self, input: Vec<RecordBatch>) -> Result<()> {
+        self.add_index_rows_with_lineage(input, None)
+    }
+
+    /// [`Lake::add_index_rows`], recording `lineage` as [`AddOptions::lineage`] does.
+    pub fn add_index_rows_with_lineage(
+        &self,
+        input: Vec<RecordBatch>,
+        lineage: Option<String>,
+    ) -> Result<()> {
         let keys = self.sort_keys.clone();
         let input = input
             .into_iter()
@@ -923,21 +952,44 @@ impl Lake {
                 Ok(batch.project(&indices)?)
             })
             .collect::<Result<Vec<_>>>()?;
-        self.write(input, &AddOptions::default())
+        let options = AddOptions {
+            lineage,
+            ..AddOptions::default()
+        };
+        self.write(input, &options, "add_index_rows")
     }
 
-    fn write(&self, input: Vec<RecordBatch>, options: &AddOptions) -> Result<()> {
-        // Plan (read and build every batch), commit, then annotate the committed versions, all as
-        // one logged transaction that undoes its commits if it fails.
+    fn write(
+        &self,
+        input: Vec<RecordBatch>,
+        options: &AddOptions,
+        operation: &'static str,
+    ) -> Result<()> {
+        let lineage = lineage::parse(options.lineage.as_deref())?;
+        // Plan (read and build every batch), commit, annotate the committed versions, then record
+        // the write's lineage, all as one logged transaction that undoes its commits if it fails.
         self.retrying(|| {
             block_on(async {
-                let (actions, index, metadata) = self.plan(input.clone(), options).await?;
                 let commits = Commits::default();
+                self.ensure_lineage().await?;
+                let (actions, index, metadata, mut record) =
+                    self.plan(input.clone(), options, commits.tag()).await?;
+                record.operation = operation;
+                record.lineage = lineage.clone();
+                if operation == "add_index_rows" {
+                    (record.signal_type, record.owner) = (None, None);
+                }
                 let body = async {
-                    let committed = commit(self, actions, Some(index), metadata, &commits).await?;
+                    let mut committed =
+                        commit(self, actions, Some(index), metadata, &commits).await?;
                     if !options.annotations.is_empty() {
                         self.annotate_locked(&options.annotations, committed.clone(), &commits)
                             .await?
+                    }
+                    let path = &self.options.lineage_path;
+                    match self.append_lineage(record, &commits).await {
+                        Ok(()) => committed.push(path.clone()),
+                        Err(e) => return Err(after(format!("writing table {path}"), committed, e)),
                     }
                     Ok(committed)
                 };
@@ -1070,7 +1122,8 @@ impl Lake {
         &self,
         input: Vec<RecordBatch>,
         options: &AddOptions,
-    ) -> Result<(Vec<Action>, Action, Vec<Action>)> {
+        write_id: &str,
+    ) -> Result<(Vec<Action>, Action, Vec<Action>, Record)> {
         let pk_name = &self.options.primary_sort_key;
         let pk_type = self.index_schema.field_with_name(pk_name)?.data_type();
         let pk_converter = RowConverter::new(vec![SortField::new(pk_type.clone())])?;
@@ -1131,6 +1184,17 @@ impl Lake {
         let missing: Vec<u32> = (0..index_rows).filter(|&r| !in_input[r as usize]).collect();
         let pk_index = self.index_schema.index_of(pk_name)?;
         let index_pk = pk_converter.convert_columns(&[index_batch.column(pk_index).clone()])?;
+        let record = Record {
+            operation: "add",
+            signal_type: Some(options.signal_type.as_str().to_string()),
+            owner: Some(options.owner.clone()),
+            feature_names: input.features.clone(),
+            table_addrs: vec![],
+            row_count: Some(input.batch.num_rows() as i64),
+            range: Some((input.min.value.clone(), input.max.value.clone())),
+            inputs: None,
+            lineage: Default::default(),
+        };
         let planner = Planner {
             lake: self,
             pk_converter,
@@ -1142,7 +1206,18 @@ impl Lake {
                 missing,
             },
         };
-        planner.plan(options, index_table, fm, tm).await
+        let (actions, index, metadata) =
+            planner.plan(options, write_id, index_table, fm, tm).await?;
+        let table_addrs = actions.iter().map(|a| a.addr().to_string()).collect();
+        Ok((
+            actions,
+            index,
+            metadata,
+            Record {
+                table_addrs,
+                ..record
+            },
+        ))
     }
 }
 
@@ -1152,6 +1227,7 @@ impl Planner<'_> {
     async fn plan(
         self,
         options: &AddOptions,
+        write_id: &str,
         index_table: Box<dyn StoredTable>,
         (fm_table, fm): (Box<dyn StoredTable>, RecordBatch),
         (tm_table, tm): (Box<dyn StoredTable>, RecordBatch),
@@ -1526,12 +1602,11 @@ impl Planner<'_> {
                     }
                 }
             }
-            let batch = assemble(&schema, columns, n, &lake.options.feature_metadata_path)?;
-            metadata.push(Action::Append {
-                addr: lake.options.feature_metadata_path.clone(),
-                table: fm_table,
-                batch,
-            });
+            columns.retain(|name, _| !matches!(*name, "created_at" | "write_id"));
+            let path = &lake.options.feature_metadata_path;
+            metadata.push(lineage::metadata_action(
+                path, fm_table, columns, n, write_id,
+            )?);
         }
         Ok((actions, index, metadata))
     }
@@ -1577,9 +1652,15 @@ async fn run(
                 commits.count(&addr, read, table.append(batch).await)?;
             }
         }
+        Action::Extend { addr, table, batch } => {
+            let table = commits.tagged(table);
+            let read = table.version();
+            commits.count(&addr, read, table.append_merging(batch).await)?;
+        }
         Action::Create { addr, batch } => {
             let options = CreateOptions {
                 stats_columns: keys.to_vec(),
+                tag: Some(commits.tag().to_string()),
             };
             store.create(&addr, batch, &options).await?;
         }
@@ -1775,8 +1856,8 @@ mod tests {
         lake.add(vec![frame(&[1, 2])], &AddOptions::default())
             .unwrap();
         block_on(async {
-            let (actions, index, metadata) = lake
-                .plan(vec![frame(&[3])], &AddOptions::default())
+            let (actions, index, metadata, _) = lake
+                .plan(vec![frame(&[3])], &AddOptions::default(), "test")
                 .await
                 .unwrap();
             let raced = if feature {

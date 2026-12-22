@@ -7,6 +7,7 @@ instance and checks it through its public API and the Delta tables it writes.
 from __future__ import annotations
 
 import inspect
+import json
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -22,9 +23,13 @@ from polars.testing import assert_frame_equal
 from polars_io_tools import scan_delta
 
 from gammalake import (
+    WRITE_ID_COMMIT_KEY,
     GammaFeatureLake,
+    Lineage,
+    LineageCapture,
     MissingFeaturesException,
     MissingOrMisregisteredSignalsException,
+    SourceRef,
     UninitializedDeltaLakeException,
 )
 
@@ -2914,3 +2919,203 @@ class GammaFeatureLakeTestsMixin:
 
         assert_frame_equal(feature_metadata_before, fs.feature_metadata_frame().collect())
         assert fs.consolidate_feature_groups([f"feature_{i}" for i in range(6)]) is not None
+
+    # ------------------------------------------------------------------
+    # Lineage
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _lineage_frame(days: range, **columns) -> pl.DataFrame:
+        timestamps = [datetime(2020, 1, day, tzinfo=UTC) for day in days]
+        return pl.DataFrame(
+            {"timestamp": timestamps, "symbol": ["S1"] * len(timestamps), **{name: [value] * len(timestamps) for name, value in columns.items()}}
+        )
+
+    @staticmethod
+    def _commits(fs: GammaFeatureLake) -> dict[str, set[str]]:
+        """The tables each write id marked a Delta commit of."""
+        from deltalake import DeltaTable
+
+        tables = fs.table_metadata_frame().collect()["table_addr"].unique().to_list()
+        paths = [fs.index_path, fs.table_metadata_path, fs.feature_metadata_path, fs.lineage_path, *tables]
+        marked: dict[str, set[str]] = {}
+        for path in paths:
+            for commit in DeltaTable(fs.get_path(path)).history():
+                if WRITE_ID_COMMIT_KEY in commit:
+                    marked.setdefault(commit[WRITE_ID_COMMIT_KEY], set()).add(path)
+        return marked
+
+    def _test_lineage_one_row_per_write(self, fs: GammaFeatureLake):
+        """Every write API records exactly one lineage row with automatic and caller-supplied fields."""
+        fs.enable_runtime_computed_features = True
+        source = SourceRef(uri="s3://bucket/prices.parquet", kind="file", version="7", extracted_at=datetime(2020, 2, 1, tzinfo=UTC))
+        knowledge_time = datetime(2020, 1, 4, 18, tzinfo=UTC)
+        writes = [
+            ("add", lambda lineage: fs.add_features(self._lineage_frame(range(1, 4), f=1.0), owner="alice", lineage=lineage)),
+            ("add", lambda lineage: fs.add_targets(self._lineage_frame(range(1, 4), t=1.0), owner="alice", lineage=lineage)),
+            (
+                "add",
+                lambda lineage: fs.add_as_of_features(self._lineage_frame(range(1, 2), a=1.0), params={"strategy": "backward"}, lineage=lineage),
+            ),
+            ("add", lambda lineage: fs.add_sparse_features(self._lineage_frame(range(2, 3), s=1.0), lineage=lineage)),
+            ("add_index_rows", lambda lineage: fs.add_index_rows(self._lineage_frame(range(4, 6)), lineage=lineage)),
+            ("add_expressions", lambda lineage: fs.add_runtime_computed_features([(pl.col("f") * 2).alias("g")], lineage=lineage)),
+            ("add_expressions", lambda lineage: fs.add_runtime_transforms(["f"], ["abs"], lineage=lineage)),
+            ("consolidate", lambda lineage: fs.consolidate_feature_groups(["f", "t"], lineage=lineage)),
+        ]
+        for i, (operation, write) in enumerate(writes):
+            before = datetime.now(UTC)
+            lineage = {
+                "sources": [source.model_dump()],
+                "upstream_snapshots": [f"snap-{i}"],
+                "code": {"repo": "example/repo", "git_sha": "abc123"},
+                "run": {"job_id": f"job-{i}"},
+                "parameters": {"window": i},
+                "description": f"write {i}",
+                "tags": {"step": str(i)},
+                "knowledge_time": knowledge_time,
+            }
+            write(Lineage.model_validate(lineage) if i % 2 else lineage)
+            rows = fs.lineage()
+            assert rows.height == i + 1
+            row = rows.row(-1, named=True)
+            assert row["operation"] == operation
+            assert row["write_id"] and rows["write_id"].n_unique() == i + 1
+            assert before <= row["written_at"] <= datetime.now(UTC)
+            assert row["user"] and row["host"]
+            assert "polars" in json.loads(row["environment"]) and "python" in json.loads(row["environment"])
+            assert json.loads(row["sources"])[0]["uri"] == source.uri and json.loads(row["sources"])[0]["version"] == "7"
+            assert row["upstream_snapshots"] == [f"snap-{i}"]
+            assert json.loads(row["code"])["git_sha"] == "abc123"
+            assert json.loads(row["run"])["job_id"] == f"job-{i}"
+            assert json.loads(row["parameters"]) == {"window": i}
+            assert json.loads(row["tags"]) == {"step": str(i)}
+            assert row["description"] == f"write {i}" and row["knowledge_time"] == knowledge_time
+
+        by_description = {row["description"]: row for row in fs.lineage().iter_rows(named=True)}
+        first = by_description["write 0"]
+        assert first["feature_names"] == ["f"] and first["signal_type"] == "feature" and first["owner"] == "alice"
+        assert first["row_count"] == 3
+        assert (first["range_start"], first["range_end"]) == (datetime(2020, 1, 1, tzinfo=UTC), datetime(2020, 1, 3, tzinfo=UTC))
+        f_v0 = fs.feature_metadata_frame().filter(pl.col("feature_name") == "f", pl.col("version") == 0).collect()
+        assert first["table_addrs"] == f_v0["table_addr"].to_list()
+        index_rows = by_description["write 4"]
+        assert index_rows["feature_names"] == [] and index_rows["signal_type"] is None and index_rows["row_count"] == 2
+        assert by_description["write 5"]["feature_names"] == ["g"] and by_description["write 5"]["signal_type"] == "runtime_computed"
+        assert json.loads(by_description["write 5"]["inputs"]) == [{"feature_name": "f", "version": 0, "table_addr": f_v0["table_addr"].item()}]
+        assert by_description["write 6"]["feature_names"] == ["f__abs"]
+        consolidation = by_description["write 7"]
+        assert consolidation["feature_names"] == ["f", "t"]
+        assert {(i["feature_name"], i["version"]) for i in json.loads(consolidation["inputs"])} == {("f", 0), ("t", 0)}
+        f_latest = fs.feature_metadata_frame().filter(pl.col("feature_name") == "f").collect().sort("version")
+        assert consolidation["table_addrs"] == f_latest["table_addr"][-1:].to_list()
+
+        with pytest.raises((TypeError, ValueError), match="lineage"):
+            fs.add_features(self._lineage_frame(range(1, 2), z=1.0), lineage="not lineage")
+        with pytest.raises(ValueError, match="not_a_field"):
+            fs.add_features(self._lineage_frame(range(1, 2), z=1.0), lineage={"not_a_field": 1})
+        with pytest.raises(ValueError, match="timezone-aware"):
+            fs.add_features(self._lineage_frame(range(1, 2), z=1.0), lineage={"knowledge_time": datetime(2020, 1, 1)})
+        assert fs.lineage().height == len(writes)
+        assert "z" not in fs.feature_metadata_frame().collect()["feature_name"]
+
+    def _test_lineage_commits_carry_write_id(self, fs: GammaFeatureLake):
+        """Every Delta commit of a write is marked with its write_id, which is its transaction id."""
+        fs.add_features(self._lineage_frame(range(1, 4), f=1.0))
+        fs.add_features(self._lineage_frame(range(1, 6), g=1.0))
+        fs.add_features(self._lineage_frame(range(2, 3), f=9.0), overlap_mode="merge")
+        fs.add_index_rows(self._lineage_frame(range(2, 3)).with_columns(symbol=pl.lit("S2")))
+        lineage = fs.lineage()
+        commits = self._commits(fs)
+        assert set(commits) == set(lineage["write_id"])
+        log = fs.transaction_log_frame().filter(pl.col("status") == "success").collect()
+        assert set(log["transaction_id"]) == set(lineage["write_id"])
+
+        f_addr = fs.feature_metadata_frame().filter(pl.col("feature_name") == "f").collect()["table_addr"].unique().item()
+        system = {fs.index_path, fs.table_metadata_path, fs.feature_metadata_path, fs.lineage_path}
+        touched = [commits[write_id] for write_id in lineage["write_id"]]
+        for row, tables in zip(lineage.iter_rows(named=True), touched):
+            assert fs.lineage_path in tables and set(row["table_addrs"]) <= tables
+        assert touched[0] == system | {f_addr}
+        # A merge adds no index rows, and add_index_rows pads f's table without touching metadata.
+        assert touched[2] == system - {fs.index_path} | {f_addr}
+        assert {fs.index_path, fs.lineage_path, f_addr} <= touched[3]
+        assert not touched[3] & {fs.table_metadata_path, fs.feature_metadata_path}
+
+    def _test_feature_metadata_write_id_and_created_at(self, fs: GammaFeatureLake):
+        """feature_metadata rows record the write that created them and when."""
+        fs.enable_runtime_computed_features = True
+        fs.add_features(self._lineage_frame(range(1, 4), f=1.0, h=2.0))
+        fs.add_features(self._lineage_frame(range(2, 3), f=9.0))
+        fs.add_runtime_computed_features([(pl.col("f") + 1).alias("g")])
+        fs.consolidate_feature_groups(["f", "h"])
+        metadata = fs.feature_metadata_frame().collect()
+        assert metadata.schema["write_id"] == pl.String and metadata.schema["created_at"] == pl.Datetime("us", "UTC")
+        assert metadata["write_id"].null_count() == 0 and metadata["created_at"].null_count() == 0
+        joined = metadata.join(fs.lineage(), on="write_id", how="left")
+        assert joined["operation"].null_count() == 0
+        assert (joined["created_at"] <= joined["written_at"]).all()
+        assert all(row["feature_name"] in row["feature_names"] for row in joined.iter_rows(named=True))
+        assert metadata.group_by("write_id").len().height == 4
+
+    def _test_lineage_restore_removes_later_rows(self, fs: GammaFeatureLake):
+        fs.add_features(self._lineage_frame(range(1, 4), f=1.0), lineage={"description": "good"})
+        good = fs.lineage()
+        time.sleep(1.0)
+        cutoff = datetime.now(UTC)
+        time.sleep(1.0)
+        fs.add_features(self._lineage_frame(range(1, 4), f=2.0), lineage={"description": "bad"})
+        fs.add_features(self._lineage_frame(range(1, 4), oops=2.0), lineage={"description": "bad"})
+        assert fs.lineage().height == 3
+
+        fs.restore_to_timestamp(cutoff)
+        assert_frame_equal(fs.lineage(), good)
+        assert set(fs.feature_metadata_frame().collect()["write_id"]) == set(good["write_id"])
+
+    def _test_lineage_queries(self, fs: GammaFeatureLake):
+        """lineage() filters, history() timelines and upstream() graph walks."""
+        fs.enable_runtime_computed_features = True
+        src = {"uri": "vendor://prices", "version": "v1"}
+        fs.add_features(self._lineage_frame(range(1, 4), f=1.0), lineage={"sources": [src]})
+        fs.add_features(self._lineage_frame(range(10, 12), h=1.0), lineage={"upstream_snapshots": ["snap-h"]})
+        fs.add_features(self._lineage_frame(range(2, 3), f=9.0), overlap_mode="merge", lineage={"upstream_snapshots": ["snap-a"]})
+        fs.add_features(self._lineage_frame(range(12, 13), f=3.0), lineage={"description": "append"})
+        fs.add_runtime_computed_features([(pl.col("f") + pl.col("h")).alias("g")])
+        all_rows = fs.lineage()
+
+        assert fs.lineage(features=["f"]).height == 3
+        assert fs.lineage(features=["h", "g"]).height == 2
+        assert fs.lineage(start=datetime(2020, 1, 11, tzinfo=UTC))["operation"].to_list() == ["add", "add", "add_expressions"]
+        assert fs.lineage(end=datetime(2020, 1, 2, tzinfo=UTC)).height == 3
+        assert fs.lineage(written_after=all_rows["written_at"][3]).height == 2
+        assert fs.lineage(written_before=all_rows["written_at"][0]).height == 1
+
+        history = fs.history("f")
+        assert history["version"].to_list() == [0, 1, 1]
+        assert history["write_id"].to_list() == fs.lineage(features=["f"])["write_id"].to_list()
+        assert history["description"][-1] == "append"
+        assert history["table_addr"].n_unique() == 1
+        with pytest.raises(MissingFeaturesException):
+            fs.history("missing")
+
+        upstream = fs.upstream("g")
+        edges = set(zip(upstream["kind"], upstream["upstream"], upstream["upstream_version"]))
+        assert {("feature", "f", 1), ("feature", "h", 0), ("previous_version", "f", 0)} <= edges
+        assert {("snapshot", "snap-a", None), ("snapshot", "snap-h", None), ("source", "vendor://prices", None)} <= edges
+        assert json.loads(upstream.filter(pl.col("kind") == "source")["detail"].item())["version"] == "v1"
+        assert upstream.filter(pl.col("kind") == "source")["depth"].item() == 3
+        assert fs.upstream("g", max_depth=1)["depth"].max() == 1
+        assert fs.upstream("f", version=0).filter(pl.col("kind") == "source").height == 1
+        with pytest.raises(MissingFeaturesException):
+            fs.upstream("f", version=99)
+
+    def _test_lineage_capture_settings(self, fs: GammaFeatureLake):
+        private = fs.model_copy(update={"lineage_capture": LineageCapture(capture_user=False, capture_host=False, capture_environment=False)})
+        private.add_features(self._lineage_frame(range(1, 2), f=1.0))
+        row = fs.lineage().row(-1, named=True)
+        assert row["user"] is None and row["host"] is None and row["environment"] is None
+
+        overridden = fs.model_copy(update={"lineage_capture": LineageCapture(user="svc-account", host="builder")})
+        overridden.add_features(self._lineage_frame(range(1, 2), g=1.0))
+        row = fs.lineage().row(-1, named=True)
+        assert (row["user"], row["host"]) == ("svc-account", "builder")

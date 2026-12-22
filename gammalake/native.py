@@ -45,6 +45,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from gammalake import gammalake as _native
 from gammalake._topo import deserialize_expression, with_columns_topo
 from gammalake.abstract import MissingFeaturesException
+from gammalake.lineage import Lineage, LineageCapture, lineage_json
 
 __all__ = ("ConflictError", "DeltaOptions", "NativeLake", "PartialWriteError", "UnsupportedError")
 
@@ -457,6 +458,8 @@ class NativeLake:
         lock: Callable[[str], AbstractContextManager] | None = None,
         memory_limit: int | None = None,
         transaction_log_path: str = "transaction_log",
+        lineage_path: str = "lineage",
+        lineage_capture: LineageCapture | None = None,
     ):
         lake = _native.Lake(
             base_path,
@@ -471,12 +474,14 @@ class NativeLake:
             lock=lock,
             memory_limit=memory_limit,
             transaction_log_path=transaction_log_path,
+            lineage_path=lineage_path,
         )
-        self._init(lake, runtime_computed_features)
+        self._init(lake, runtime_computed_features, lineage_capture)
 
-    def _init(self, lake, runtime_computed_features: bool) -> None:
+    def _init(self, lake, runtime_computed_features: bool, lineage_capture: LineageCapture | None = None) -> None:
         self._lake = lake
         self._runtime_computed_features = runtime_computed_features
+        self._lineage_capture = lineage_capture or LineageCapture()
         self._index_schema = _schema(lake.index_schema)
 
     @classmethod
@@ -487,7 +492,8 @@ class NativeLake:
         """
         self = cls.__new__(cls)
         runtime_computed_features = options.pop("runtime_computed_features", False)
-        self._init(_native.Lake(base_path, index_schema=index_schema, **options), runtime_computed_features)
+        lineage_capture = options.pop("lineage_capture", None)
+        self._init(_native.Lake(base_path, index_schema=index_schema, **options), runtime_computed_features, lineage_capture)
         return self
 
     @property
@@ -682,6 +688,19 @@ class NativeLake:
         schema = _schema(self._lake.transaction_log_schema())
         return _scan(schema, lambda _, dnf: self._lake.transaction_log(dnf), [[]], schema, list(schema))
 
+    def lineage(self) -> pl.DataFrame:
+        """Rows of the lineage table, one per write; none when the lake has no lineage table yet."""
+        return _from_stream(self._lake.lineage([]))
+
+    def scan_lineage(self) -> pl.LazyFrame:
+        """:meth:`lineage` as a ``LazyFrame``. Filters applied to it later are pushed into the scan."""
+        schema = _schema(self._lake.lineage_schema())
+        pushable = [name for name, dtype in schema.items() if not isinstance(dtype, pl.List)]
+        return _scan(schema, lambda _, dnf: self._lake.lineage(dnf), [[]], schema, pushable)
+
+    def _lineage(self, lineage: Lineage | dict | None) -> str:
+        return lineage_json(lineage, self._lineage_capture)
+
     def latest_features(self) -> pl.DataFrame:
         """The latest version of every feature, one metadata row each."""
         return _from_stream(self._lake.latest_features())
@@ -696,6 +715,7 @@ class NativeLake:
         comments: Mapping[str, str] | None = None,
         tags: Mapping[str, Sequence[str]] | None = None,
         allow_new_index_values: bool = True,
+        lineage: Lineage | dict | None = None,
     ) -> None:
         params = json.dumps(feature_params) if feature_params is not None else None
         comments, tags = comments or {}, tags or {}
@@ -709,6 +729,7 @@ class NativeLake:
             feature_params=params,
             annotations=annotations,
             allow_new_index_values=allow_new_index_values,
+            lineage=self._lineage(lineage),
         )
 
     def add_features(
@@ -721,6 +742,7 @@ class NativeLake:
         tags: Mapping[str, Sequence[str]] | None = None,
         *,
         allow_new_index_values: bool = True,
+        lineage: Lineage | dict | None = None,
     ) -> None:
         """Adds the non-key columns of ``df`` as features.
 
@@ -739,12 +761,15 @@ class NativeLake:
         ``comments`` and ``tags`` map written features to the comment and tags of the versions
         written, as :meth:`annotate` sets them; features left out keep theirs.
 
+        ``lineage`` (a :class:`~gammalake.Lineage` or an equivalent ``dict``) is recorded in the
+        write's row of the lineage table, which is committed with the write and rolled back with it.
+
         A write that conflicts with another writer's commit is rolled back and run again, up to
         10 times in all, and raises :class:`ConflictError` if every attempt conflicts. Any other
         failure rolls the write back and raises its exception, or :class:`PartialWriteError` if
         the rollback cannot undo every commit.
         """
-        self._add(df, "feature", owner, overlap_mode, feature_params, comments, tags, allow_new_index_values)
+        self._add(df, "feature", owner, overlap_mode, feature_params, comments, tags, allow_new_index_values, lineage)
 
     def add_targets(
         self,
@@ -756,9 +781,10 @@ class NativeLake:
         tags: Mapping[str, Sequence[str]] | None = None,
         *,
         allow_new_index_values: bool = True,
+        lineage: Lineage | dict | None = None,
     ) -> None:
         """As :meth:`add_features`, registering the columns as targets."""
-        self._add(df, "target", owner, overlap_mode, feature_params, comments, tags, allow_new_index_values)
+        self._add(df, "target", owner, overlap_mode, feature_params, comments, tags, allow_new_index_values, lineage)
 
     def add_as_of_features(
         self,
@@ -770,6 +796,7 @@ class NativeLake:
         tags: Mapping[str, Sequence[str]] | None = None,
         *,
         allow_new_index_values: bool = True,
+        lineage: Lineage | dict | None = None,
     ) -> None:
         """As :meth:`add_features`, for features read with ``join_asof`` on the primary sort key.
 
@@ -777,7 +804,7 @@ class NativeLake:
         "tolerance": "1h"}``. The table is not padded to the index unless it also holds a
         feature or target version.
         """
-        self._add(df, "as_of_feature", owner, overlap_mode, params, comments, tags, allow_new_index_values)
+        self._add(df, "as_of_feature", owner, overlap_mode, params, comments, tags, allow_new_index_values, lineage)
 
     def add_sparse_features(
         self,
@@ -788,17 +815,19 @@ class NativeLake:
         tags: Mapping[str, Sequence[str]] | None = None,
         *,
         allow_new_index_values: bool = True,
+        lineage: Lineage | dict | None = None,
     ) -> None:
         """As :meth:`add_features`, for features stored only where they have values and
         left-joined to the index when read."""
-        self._add(df, "sparse_feature", owner, overlap_mode, None, comments, tags, allow_new_index_values)
+        self._add(df, "sparse_feature", owner, overlap_mode, None, comments, tags, allow_new_index_values, lineage)
 
-    def add_runtime_computed_features(self, exprs: Sequence[pl.Expr], owner: str = "missing_owner") -> None:
+    def add_runtime_computed_features(self, exprs: Sequence[pl.Expr], owner: str = "missing_owner", lineage: Lineage | dict | None = None) -> None:
         """Registers each of ``exprs`` as a runtime-computed feature named by its output name.
 
         Names must be new to the lake. Every column an expression reads must be a feature of
         the lake or another of ``exprs``, other than itself. Requires
-        ``runtime_computed_features=True``.
+        ``runtime_computed_features=True``. The stored versions of the features the expressions
+        read are recorded as the ``inputs`` of the write's lineage row.
         """
         self._ensure_runtime_enabled()
         rows = []
@@ -810,7 +839,7 @@ class NativeLake:
                     "Please alias your runtime features uniquely!"
                 )
             rows.append((name, expr.meta.serialize(format="json"), [r for r in roots if r not in self.sort_keys]))
-        self._lake.add_expressions(rows, owner)
+        self._lake.add_expressions(rows, owner, self._lineage(lineage))
 
     def annotate(self, annotations: Iterable[tuple[str, str | None, str | None, Sequence[str] | None]]) -> None:
         """Sets the comment and tags of feature versions.
@@ -839,7 +868,7 @@ class NativeLake:
     def restore_to_timestamp(self, timestamp: dt.datetime) -> None:
         """Restores the lake to how it was at ``timestamp``, a timezone-aware datetime.
 
-        The index and metadata tables are restored first, then every table the restored
+        The index, metadata and lineage tables are restored first, then every table the restored
         feature metadata refers to. Tables with no commit after ``timestamp`` are left as
         they are, and tables created after it are left in place, unreferenced. Restore is not
         atomic across tables: :class:`PartialWriteError` means some tables were restored. Run
@@ -863,15 +892,16 @@ class NativeLake:
         """
         return self._lake.sort_tables()
 
-    def consolidate_feature_groups(self, features: Sequence[str]) -> str | None:
+    def consolidate_feature_groups(self, features: Sequence[str], lineage: Lineage | dict | None = None) -> str | None:
         """Moves the latest versions of ``features`` into one new table and returns its
         address, or ``None`` when they already share a table.
 
         Only features and targets can be consolidated. Each feature gets a new version in the
-        new table, with its comment and tags; reads return the same values.
+        new table, with its comment and tags; reads return the same values. The versions
+        consolidated are recorded as the ``inputs`` of the write's lineage row.
         """
-        return self._lake.consolidate(list(features))
+        return self._lake.consolidate(list(features), self._lineage(lineage))
 
-    def add_index_rows(self, df) -> None:
+    def add_index_rows(self, df, lineage: Lineage | dict | None = None) -> None:
         """Adds the sort keys of ``df`` to the index without features; other columns are ignored."""
-        self._lake.add_index_rows(df)
+        self._lake.add_index_rows(df, lineage=self._lineage(lineage))

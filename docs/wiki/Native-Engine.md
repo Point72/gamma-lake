@@ -88,8 +88,8 @@ A write splits its input by the feature table that holds the latest version of e
   that ever held a feature or target version, including one that 0.2 left holding an as-of or sparse version too, is
   padded whenever the index grows inside its range, because any version in it is read by position.
 
-The index and feature tables are written first and the metadata tables last, so a reader never sees a feature before its
-data. Writes are assumed not to overlap writes from other processes, and reads not to overlap writes; a read that does
+The index and feature tables are written first, then the metadata tables and last the write's row of the lineage table
+(see [Lineage](Lineage)), so a reader never sees a feature before its data. Writes are assumed not to overlap writes from other processes, and reads not to overlap writes; a read that does
 can see a write half done, with tables misaligned. See [concurrent writers](https://github.com/Point72/gamma-lake#concurrent-writers)
 for the lake-wide lock that writers in several processes, and readers that may overlap them, need.
 

@@ -535,6 +535,11 @@ impl TableStore for DeltaStore {
         if let Some(description) = description {
             write = write.with_description(description);
         }
+        if let Some(tag) = &options.tag {
+            write = write.with_commit_properties(
+                CommitProperties::default().with_metadata([(TAG.to_string(), tag.as_str().into())]),
+            );
+        }
         if !options.stats_columns.is_empty() {
             write = write.with_configuration([(
                 "delta.dataSkippingStatsColumns",

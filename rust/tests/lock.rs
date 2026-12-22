@@ -123,6 +123,7 @@ fn every_commit_holds_the_lock_on_its_table_and_reads_take_none() {
             location("feature_metadata"),
             location("table_metadata"),
             location("transaction_log"),
+            location("lineage"),
         ]);
         assert_eq!(BTreeSet::from_iter(acquired(&lock)), metadata);
 

@@ -5,11 +5,14 @@ use std::sync::Arc;
 
 use arrow::array::{ArrayRef, Int64Array, StringArray};
 
-use crate::error::{Error, Result};
-use crate::lake::{feature_rows, Lake};
+use serde_json::{json, Map, Value};
+
+use crate::error::{after, Error, Result};
+use crate::lake::{feature_rows, latest, Lake};
+use crate::lineage::{self, Record};
 use crate::predicate::Dnf;
 use crate::runtime::block_on;
-use crate::write::{assemble, RUNTIME_COMPUTED};
+use crate::write::{commit, Commits, RUNTIME_COMPUTED};
 
 /// A feature computed at read time from other features.
 ///
@@ -33,19 +36,39 @@ impl Lake {
     /// checked and committed again when another writer committed to it first, as [`Lake::add`]
     /// retries a write.
     pub fn add_expressions(&self, expressions: &[Expression], owner: &str) -> Result<()> {
+        self.add_expressions_with_lineage(expressions, owner, None)
+    }
+
+    /// [`Lake::add_expressions`], recording `lineage` as [`AddOptions::lineage`] does. The
+    /// lineage row is committed after the feature metadata; a failure to commit it is an
+    /// [`Error::Write`] naming the feature metadata.
+    ///
+    /// [`AddOptions::lineage`]: crate::AddOptions::lineage
+    pub fn add_expressions_with_lineage(
+        &self,
+        expressions: &[Expression],
+        owner: &str,
+        lineage: Option<String>,
+    ) -> Result<()> {
         if expressions.is_empty() {
             return Ok(());
         }
-        self.retrying(|| block_on(self.add_expressions_locked(expressions, owner))?)
+        let lineage = lineage::parse(lineage.as_deref())?;
+        self.retrying(|| block_on(self.add_expressions_locked(expressions, owner, &lineage))?)
     }
 
-    async fn add_expressions_locked(&self, expressions: &[Expression], owner: &str) -> Result<()> {
+    async fn add_expressions_locked(
+        &self,
+        expressions: &[Expression],
+        owner: &str,
+        lineage: &Map<String, Value>,
+    ) -> Result<()> {
         let path = &self.options.feature_metadata_path;
         let (table, fm) = self.read_table(path, &Dnf::default()).await?;
-        let registered: HashSet<String> = feature_rows(&fm)?.into_iter().map(|r| r.name).collect();
+        let rows = feature_rows(&fm)?;
+        let registered: HashSet<String> = rows.iter().map(|r| r.name.clone()).collect();
         check(expressions, &registered, self.sort_keys())?;
 
-        let schema = table.schema();
         let n = expressions.len();
         let strings = |values: Vec<&str>| -> ArrayRef { Arc::new(StringArray::from(values)) };
         let columns: HashMap<&str, ArrayRef> = HashMap::from([
@@ -65,7 +88,39 @@ impl Lake {
                 strings(expressions.iter().map(|e| e.expression.as_str()).collect()),
             ),
         ]);
-        table.append(assemble(&schema, columns, n, path)?).await
+        let commits = Commits::default();
+        let action = lineage::metadata_action(path, table, columns, n, commits.tag())?;
+        let committed = commit(self, vec![], None, vec![action], &commits).await?;
+
+        // The stored features the expressions read, at the versions they read now.
+        let best = latest(&rows);
+        let mut roots: Vec<&str> = expressions
+            .iter()
+            .flat_map(|e| &e.roots)
+            .map(String::as_str)
+            .collect();
+        roots.sort_unstable();
+        roots.dedup();
+        let inputs: Vec<Value> = roots
+            .into_iter()
+            .filter_map(|r| best.get(r).map(|&i| &rows[i]))
+            .map(|r| json!({"feature_name": r.name, "version": r.version, "table_addr": r.table_addr}))
+            .collect();
+        let record = Record {
+            operation: "add_expressions",
+            signal_type: Some(RUNTIME_COMPUTED.to_string()),
+            owner: Some(owner.to_string()),
+            feature_names: expressions.iter().map(|e| e.name.clone()).collect(),
+            table_addrs: vec![],
+            row_count: None,
+            range: None,
+            inputs: Some(Value::Array(inputs)),
+            lineage: lineage.clone(),
+        };
+        let lineage_path = &self.options.lineage_path;
+        self.append_lineage(record, &commits)
+            .await
+            .map_err(|e| after(format!("writing table {lineage_path}"), committed, e))
     }
 }
 

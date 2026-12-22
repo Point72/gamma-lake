@@ -16,7 +16,7 @@ from gammalake.native import NativeLake
 from gammalake.tests._model import frame, keys
 
 LOG = "transaction_log"
-LAKE_TABLES = {"index", "table_metadata", "feature_metadata", LOG}
+LAKE_TABLES = {"index", "table_metadata", "feature_metadata", LOG, "lineage"}
 
 
 def version(path: str) -> int | None:
@@ -79,20 +79,29 @@ def annotate(lake: GammaFeatureLake) -> None:
 def operations():
     """The tables each operation changes, using ``new`` for a table it creates."""
     return {
-        "add_features": (lambda lake: lake.add_features(frame(keys(range(1, 3), "ab"), h=1)), ["feature_metadata", "new", "table_metadata", LOG]),
+        "add_features": (
+            lambda lake: lake.add_features(frame(keys(range(1, 3), "ab"), h=1)),
+            ["feature_metadata", "lineage", "new", "table_metadata", LOG],
+        ),
         "add_features_on_new_keys": (
             lambda lake: lake.add_features(frame(keys(range(4, 6), "ab"), f=1, g=2)),
-            ["features", "index", "table_metadata", LOG],
+            ["features", "index", "lineage", "table_metadata", LOG],
         ),
-        "add_targets": (lambda lake: lake.add_targets(frame(keys(range(1, 3), "ab"), z=1)), ["feature_metadata", "new", "table_metadata", LOG]),
-        "add_index_rows": (lambda lake: lake.add_index_rows(frame(keys([5], "ab"))), ["index", LOG]),
-        "add_index_rows_inside_coverage": (lambda lake: lake.add_index_rows(frame(keys([2], "c"))), ["features", "index", "targets", LOG]),
+        "add_targets": (
+            lambda lake: lake.add_targets(frame(keys(range(1, 3), "ab"), z=1)),
+            ["feature_metadata", "lineage", "new", "table_metadata", LOG],
+        ),
+        "add_index_rows": (lambda lake: lake.add_index_rows(frame(keys([5], "ab"))), ["index", "lineage", LOG]),
+        "add_index_rows_inside_coverage": (lambda lake: lake.add_index_rows(frame(keys([2], "c"))), ["features", "index", "lineage", "targets", LOG]),
         "annotate": (annotate, ["features"]),
         "consolidate_feature_groups": (
             lambda lake: lake.consolidate_feature_groups(["f", "y"]),
-            ["feature_metadata", "new", "table_metadata"],
+            ["feature_metadata", "lineage", "new", "table_metadata"],
         ),
-        "add_runtime_computed_features": (lambda lake: lake.add_runtime_computed_features([(pl.col("f") * 2).alias("rc")]), ["feature_metadata"]),
+        "add_runtime_computed_features": (
+            lambda lake: lake.add_runtime_computed_features([(pl.col("f") * 2).alias("rc")]),
+            ["feature_metadata", "lineage"],
+        ),
     }
 
 
@@ -144,7 +153,7 @@ def test_restore_locks_every_table_it_may_restore(tmp_path):
     after = table_versions(lake.base_path)
     changed = {name for name in after if before[name] != after[name]}
     assert recorder.names() == sorted(LAKE_TABLES - {LOG} | referenced)
-    assert changed == {"table_metadata", "feature_metadata", *(name for name in referenced if before[name] > 0)}
+    assert changed == {"table_metadata", "feature_metadata", "lineage", *(name for name in referenced if before[name] > 0)}
     for name, entered, exited, _ in recorder.held:
         assert exited == (entered + 1 if name in changed else entered), name
 
@@ -288,9 +297,9 @@ def test_a_write_whose_table_changed_after_it_read_it_is_rolled_back_and_run_aga
     log = lake.transaction_log_frame().sort("updated_at").collect()
     assert log["status"].to_list()[-5:] == ["pending", "failed", "rolled_back", "pending", "success"]
     assert f"table {changed[0]} changed after this write read it" in log["error"][-4]
-    # The race commits to one table, and the attempt that succeeded to the feature table, the index and the table metadata.
+    # The race commits to one table, and the attempt that succeeded to the feature table, the index, the table metadata and the lineage.
     expected = {**before, LOG: before[LOG] + 5}
-    for name in (changed[0], features, "index", "table_metadata"):
+    for name in (changed[0], features, "index", "table_metadata", "lineage"):
         expected[name] += 1
     if raced == "index":
         # The first attempt appended to the feature table before the conflict, then restored it.

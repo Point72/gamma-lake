@@ -15,6 +15,7 @@ use futures::{StreamExt, TryStreamExt};
 
 use crate::error::{after, integrity, Error, Result};
 use crate::lake::{feature_rows, latest, FeatureRow, Lake, SelectedFeature};
+use crate::lineage::{self, Record};
 use crate::lock::write_lock;
 use crate::predicate::{Dnf, Op, Term};
 use crate::runtime::block_on;
@@ -337,7 +338,7 @@ impl Lake {
 
     /// Restores the lake to how it was at `at`, in microseconds since the Unix epoch.
     ///
-    /// The index and the metadata tables are restored first, then every table the restored
+    /// The index, the metadata tables and the lineage table are restored first, then every table the restored
     /// feature metadata refers to. A table with no commit after `at` is left as it is.
     /// Tables created after `at` are left in place, unreferenced. Restore is not atomic: a
     /// failure after the first table was restored is an [`Error::Write`].
@@ -360,6 +361,47 @@ impl Lake {
                 &self.options.feature_metadata_path,
             ] {
                 committed = restore(addr.clone(), committed).await?;
+            }
+            // Lakes created before the lineage table existed gain it on their first write.
+            let lineage = &self.options.lineage_path;
+            let exists = match self.store.open(lineage).await {
+                Ok(table) => table.is_some(),
+                Err(e) => return Err(after(format!("restoring table {lineage}"), committed, e)),
+            };
+            if exists {
+                committed = match restore(lineage.clone(), committed.clone()).await {
+                    // A lineage table created after `at`, by the first write to an older lake,
+                    // goes back to its empty first version, committed before its first row.
+                    Err(_) if !committed.contains(lineage) => {
+                        let first = self.first_lineage_write().await;
+                        match first {
+                            Ok(Some(first)) => {
+                                let restore =
+                                    async { self.table(lineage).await?.restore(first - 1).await };
+                                match restore.await {
+                                    Ok(true) => [committed, vec![lineage.clone()]].concat(),
+                                    Ok(false) => committed,
+                                    Err(e) => {
+                                        return Err(after(
+                                            format!("restoring table {lineage}"),
+                                            committed,
+                                            e,
+                                        ))
+                                    }
+                                }
+                            }
+                            Ok(None) => committed,
+                            Err(e) => {
+                                return Err(after(
+                                    format!("restoring table {lineage}"),
+                                    committed,
+                                    e,
+                                ))
+                            }
+                        }
+                    }
+                    result => result?,
+                };
             }
             let read = async {
                 feature_rows(&self.read_batch(&self.options.feature_metadata_path).await?)
@@ -433,11 +475,29 @@ impl Lake {
     /// consolidation is planned and run again, as [`Lake::add`] retries a write. A conflict
     /// on the feature metadata, after the table metadata was committed, is an [`Error::Write`].
     pub fn consolidate(&self, features: &[&str]) -> Result<Option<String>> {
-        self.retrying(|| self.consolidate_locked(features))
+        self.consolidate_with_lineage(features, None)
+    }
+
+    /// [`Lake::consolidate`], recording `lineage` as [`AddOptions::lineage`] does, with the
+    /// feature versions consolidated as the lineage row's `inputs`. The lineage row is
+    /// committed after the feature metadata; a failure to commit it is an [`Error::Write`].
+    ///
+    /// [`AddOptions::lineage`]: crate::AddOptions::lineage
+    pub fn consolidate_with_lineage(
+        &self,
+        features: &[&str],
+        lineage: Option<String>,
+    ) -> Result<Option<String>> {
+        let lineage = lineage::parse(lineage.as_deref())?;
+        self.retrying(|| self.consolidate_locked(features, &lineage))
     }
 
     /// One attempt at [`Lake::consolidate`], with the write lock held.
-    fn consolidate_locked(&self, features: &[&str]) -> Result<Option<String>> {
+    fn consolidate_locked(
+        &self,
+        features: &[&str],
+        lineage: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Option<String>> {
         let plan = block_on(self.consolidation(features))??;
         let Some(plan) = plan else {
             return Ok(None);
@@ -466,6 +526,26 @@ impl Lake {
             .collect::<Result<Vec<_>>>()?;
         let batch = RecordBatch::try_new(plan.schema.clone(), columns)?;
         let Consolidation { tm, fm, .. } = plan;
+        let commits = Commits::default();
+        let inputs = feature_rows(&plan.base)?
+            .into_iter()
+            .map(|r| {
+                serde_json::json!({
+                    "feature_name": r.name, "version": r.version, "table_addr": r.table_addr
+                })
+            })
+            .collect();
+        let record = Record {
+            operation: "consolidate",
+            signal_type: None,
+            owner: None,
+            feature_names: plan.selected.iter().map(|f| f.name.clone()).collect(),
+            table_addrs: vec![addr.clone()],
+            row_count: Some(batch.num_rows() as i64),
+            range: None,
+            inputs: Some(serde_json::Value::Array(inputs)),
+            lineage: lineage.clone(),
+        };
         let committed = block_on(async {
             let tm_batch = assemble(
                 &tm.schema(),
@@ -509,8 +589,10 @@ impl Lake {
                     n,
                 ))),
             );
-            let fm_batch = assemble(&fm_schema, columns, n, &self.options.feature_metadata_path)?;
-            commit(
+            columns.retain(|name, _| !matches!(*name, "created_at" | "write_id"));
+            let fm_path = &self.options.feature_metadata_path;
+            let fm_action = lineage::metadata_action(fm_path, fm, columns, n, commits.tag())?;
+            let committed = commit(
                 self,
                 vec![Action::Create {
                     addr: addr.clone(),
@@ -523,15 +605,15 @@ impl Lake {
                         table: tm,
                         batch: tm_batch,
                     },
-                    Action::Append {
-                        addr: self.options.feature_metadata_path.clone(),
-                        table: fm,
-                        batch: fm_batch,
-                    },
+                    fm_action,
                 ],
-                &Commits::default(),
+                &commits,
             )
-            .await
+            .await?;
+            let path = &self.options.lineage_path;
+            self.append_lineage(record, &commits)
+                .await
+                .map_err(|e| after(format!("writing table {path}"), committed, e))
         })?;
         match committed {
             Ok(_) => Ok(Some(addr)),

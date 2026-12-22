@@ -256,7 +256,9 @@ fn create_is_idempotent_and_matches_the_python_schemas() {
             "table_addr",
             "owner",
             "signal_type",
-            "feature_params"
+            "feature_params",
+            "created_at",
+            "write_id"
         ]
     );
     let err = create_delta(
@@ -1765,4 +1767,61 @@ fn features_sharing_a_table_are_each_read_their_own_way() {
         assert_eq!(values(&batch, "g"), g, "{names:?}");
     }
     check_invariant(dir.path());
+}
+
+#[test]
+fn each_write_records_one_lineage_row_keyed_by_its_transaction_id() {
+    let (_dir, lake) = create();
+    let mut options = AddOptions::default();
+    options.owner = "me".into();
+    options.lineage = Some(
+        r#"{"description": "first", "upstream_snapshots": ["s1"], "tags": {"a": "b"}}"#.into(),
+    );
+    lake.add(vec![frame(&keys(1..=3, &["a"]), &[("f", 1.0)])], &options)
+        .unwrap();
+    lake.add_index_rows_with_lineage(vec![frame(&keys(4..=5, &["a"]), &[])], None)
+        .unwrap();
+    options.lineage = Some(r#"{"unknown": 1}"#.into());
+    let err = lake
+        .add(vec![frame(&keys(1..=3, &["a"]), &[("g", 1.0)])], &options)
+        .unwrap_err();
+    assert!(matches!(err, Error::InvalidArgument(_)), "{err}");
+
+    let lineage = collect(lake.lineage(&Dnf::default()).unwrap());
+    assert_eq!(lineage.num_rows(), 2);
+    let rows: BTreeMap<_, _> = strings(&lineage, "operation")
+        .into_iter()
+        .zip(
+            strings(&lineage, "description")
+                .into_iter()
+                .zip(strings(&lineage, "tags")),
+        )
+        .collect();
+    assert_eq!(
+        rows,
+        BTreeMap::from([
+            (
+                Some("add".into()),
+                (Some("first".into()), Some(r#"{"a":"b"}"#.into()))
+            ),
+            (Some("add_index_rows".into()), (None, None)),
+        ])
+    );
+    let ids = strings(&lineage, "write_id");
+    let add_id = ids[strings(&lineage, "operation")
+        .iter()
+        .position(|o| o.as_deref() == Some("add"))
+        .unwrap()]
+    .clone();
+    let log = collect(lake.transaction_log(&Dnf::default()).unwrap());
+    let succeeded: BTreeSet<_> = strings(&log, "transaction_id")
+        .into_iter()
+        .zip(strings(&log, "status"))
+        .filter(|(_, s)| s.as_deref() == Some("success"))
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(succeeded, BTreeSet::from_iter(ids.clone()));
+    let fm = collect(lake.feature_metadata(&Dnf::default()).unwrap());
+    assert_eq!(strings(&fm, "write_id"), [add_id]);
+    assert_eq!(fm.column_by_name("created_at").unwrap().null_count(), 0);
 }

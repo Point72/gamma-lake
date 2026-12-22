@@ -1,5 +1,6 @@
 import os
 import shutil
+import time
 import uuid
 from collections import Counter
 from contextlib import contextmanager
@@ -699,3 +700,78 @@ def test_lake_created_before_the_transaction_log_creates_it_on_first_write(tmp_p
     fs.add_features(_frame(range(1, 3), 1), owner="me")
 
     assert _log(fs)["status"].to_list() == ["pending", "success"]
+
+
+@pytest.mark.parametrize("table", ["index", "table_metadata", "feature_metadata", "lineage"])
+def test_failed_write_leaves_no_lineage(tmp_path, table):
+    fs = GammaFeatureLake(base_path=str(tmp_path)).initialize()
+    fs.add_features(_frame(range(1, 4), 1), owner="me", lineage={"description": "kept"})
+    lineage, metadata = fs.lineage(), fs.feature_metadata_frame().collect()
+
+    failing = GammaFeatureLake(base_path=str(tmp_path), lock=_failing_lock(lambda name, _: name == table))
+    with pytest.raises(RuntimeError, match=f"simulated failure locking {table}"):
+        failing.add_features(_frame([4, 5], 2).rename({"f": "g"}), owner="me", lineage={"description": "failed"})
+
+    assert_frame_equal(fs.lineage(), lineage)
+    assert_frame_equal(fs.feature_metadata_frame().collect(), metadata)
+    assert _log(fs)["status"].to_list()[-1] == "rolled_back"
+    fs.add_features(_frame([4, 5], 2).rename({"f": "g"}), owner="me")
+    assert fs.lineage().height == 2
+
+
+def test_lineage_failure_after_registering_expressions_is_a_partial_write(tmp_path):
+    fs = GammaFeatureLake(base_path=str(tmp_path), enable_runtime_computed_features=True).initialize()
+    fs.add_features(_frame(range(1, 3), 1), owner="me")
+    failing = fs.model_copy(update={"lock": _failing_lock(lambda name, _: name == "lineage")})
+    with pytest.raises(PartialWriteError) as raised:
+        failing.add_runtime_computed_features([(pl.col("f") * 2).alias("g")])
+    assert raised.value.committed == ["feature_metadata"]
+    assert fs.lineage().height == 1
+
+
+def _make_pre_lineage_lake(path) -> GammaFeatureLake:
+    """A lake as written before lineage: no lineage table and no write_id or created_at metadata columns."""
+    from deltalake import write_deltalake
+
+    fs = GammaFeatureLake(base_path=str(path)).initialize()
+    fs.add_features(_frame(range(1, 4), 1), owner="me")
+    old = fs.feature_metadata_frame().collect().drop("write_id", "created_at")
+    write_deltalake(fs.feature_metadata, old.to_arrow(), mode="overwrite", schema_mode="overwrite")
+    shutil.rmtree(fs.lineage_table)
+    return GammaFeatureLake(base_path=str(path))
+
+
+def test_pre_lineage_lake_reads_and_writes_without_migration(tmp_path):
+    fs = _make_pre_lineage_lake(tmp_path)
+    assert "write_id" not in fs.feature_metadata_frame().collect_schema()
+    assert fs.lineage().is_empty() and not (tmp_path / "lineage").exists()
+    assert fs.history("f")["write_id"].to_list() == [None]
+    before = fs.read(["f"])
+    time.sleep(1.0)
+    cutoff = datetime.now(UTC)
+    time.sleep(1.0)
+
+    fs.add_features(_frame([4], 2), owner="me", lineage={"description": "append"})
+    fs.add_features(_frame([2], 9), owner="me", overlap_mode="merge", lineage={"description": "overwrite"})
+    fs.add_features(_frame(range(1, 5), 1).rename({"f": "g"}), owner="me")
+
+    metadata = fs.feature_metadata_frame().collect().sort("feature_name", "version")
+    assert metadata.select("feature_name", "version").rows() == [("f", 0), ("f", 1), ("g", 0)]
+    assert metadata["write_id"].is_null().to_list() == [True, False, False]
+    assert metadata["created_at"].is_null().to_list() == [True, False, False]
+    assert fs.lineage()["description"].to_list() == ["append", "overwrite", None]
+    assert fs.history("f")["version"].to_list() == [0, 0, 1]
+
+    fs.restore_to_timestamp(cutoff)
+    assert fs.lineage().is_empty()
+    assert_frame_equal(fs.read(["f"]), before)
+    fs.add_features(_frame([4], 2), owner="me")
+    assert fs.lineage().height == 1
+
+
+def test_initialize_on_pre_lineage_lake_only_adds_lineage_table(tmp_path):
+    fs = _make_pre_lineage_lake(tmp_path)
+    metadata = fs.feature_metadata_frame().collect()
+    fs.initialize()
+    assert (tmp_path / "lineage").exists() and fs.lineage().is_empty()
+    assert_frame_equal(fs.feature_metadata_frame().collect(), metadata)

@@ -291,10 +291,11 @@ def _settings(path: Path) -> dict[str, list[tuple]]:
 
     Feature tables are keyed by the features they hold, since their names are random. The
     commit info is reduced to the operation, because its parameters and metrics name the
-    Delta library version. The transaction log is skipped, since the old engine has none.
+    Delta library version. The transaction log and the lineage table are skipped, since the old
+    engine has neither.
     """
     tables: dict[str, list[tuple]] = {}
-    for table in sorted(p for p in path.iterdir() if (p / "_delta_log").is_dir() and p.name != "transaction_log"):
+    for table in sorted(p for p in path.iterdir() if (p / "_delta_log").is_dir() and p.name not in ("transaction_log", "lineage")):
         commits = []
         fields: list[str] = []
         for log in sorted((table / "_delta_log").glob("*.json")):
@@ -312,11 +313,15 @@ def _settings(path: Path) -> dict[str, list[tuple]]:
                     actions.append(("protocol", json.dumps(action["protocol"], sort_keys=True)))
                 elif "metaData" in action:
                     meta = action["metaData"]
-                    fields = [f["name"] for f in json.loads(meta["schemaString"])["fields"]]
+                    schema = json.loads(meta["schemaString"])
+                    if table.name == "feature_metadata":
+                        # The new engine stamps feature metadata rows with the write that created them.
+                        schema["fields"] = [f for f in schema["fields"] if f["name"] not in ("created_at", "write_id")]
+                    fields = [f["name"] for f in schema["fields"]]
                     actions.append(
                         (
                             "metadata",
-                            meta["schemaString"],
+                            json.dumps(schema, separators=(",", ":")),
                             json.dumps(meta.get("configuration"), sort_keys=True),
                             json.dumps(meta["partitionColumns"]),
                         )
@@ -337,11 +342,29 @@ def _settings(path: Path) -> dict[str, list[tuple]]:
                     )
                 else:
                     actions.append((next(iter(action)),))
+            if table.name == "feature_metadata":
+                actions = [_without_stamps(a) for a in actions]
             commits.append(sorted(actions, key=repr))
         key = table.name if not table.name.startswith("delta_") else ",".join(f for f in fields if f not in KEYS)
         assert key not in tables, f"two tables hold {key}"
         tables[key] = commits
     return tables
+
+
+def _without_stamps(value):
+    """``value`` without the ``created_at`` and ``write_id`` columns the new engine adds to feature metadata."""
+    stamped = ("created_at", "write_id")
+    if isinstance(value, str):
+        return value
+    if isinstance(value, tuple):
+        kept = [
+            v
+            for v in value
+            if not (isinstance(v, str) and v.startswith(stamped))
+            and not (isinstance(v, tuple) and v and v[0] in stamped and not all(isinstance(x, str) for x in v))
+        ]
+        return tuple(_without_stamps(v) for v in kept)
+    return value
 
 
 def _nested_frame(days) -> pl.DataFrame:

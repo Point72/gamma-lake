@@ -393,6 +393,7 @@ impl Lake {
         lock = None,
         memory_limit = None,
         transaction_log_path = None,
+        lineage_path = None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -410,6 +411,7 @@ impl Lake {
         lock: Option<Py<PyAny>>,
         memory_limit: Option<usize>,
         transaction_log_path: Option<String>,
+        lineage_path: Option<String>,
     ) -> PyResult<Self> {
         let index_schema = index_schema.as_ref().map(import_schema).transpose()?;
         let mut options = LakeOptions::default();
@@ -424,6 +426,7 @@ impl Lake {
         options.lock = lock.map(|factory| Arc::new(PyLock { factory }) as Arc<dyn TableLock>);
         options.memory_limit = memory_limit;
         options.transaction_log_path = transaction_log_path.unwrap_or(options.transaction_log_path);
+        options.lineage_path = lineage_path.unwrap_or(options.lineage_path);
         let mut delta = DeltaOptions::default();
         if let Some(o) = delta_options {
             delta.compression = o.compression;
@@ -452,6 +455,7 @@ impl Lake {
         feature_params = None,
         annotations = None,
         allow_new_index_values = true,
+        lineage = None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn add(
@@ -464,8 +468,10 @@ impl Lake {
         feature_params: Option<String>,
         annotations: Option<Vec<AnnotationRow>>,
         allow_new_index_values: bool,
+        lineage: Option<String>,
     ) -> PyResult<()> {
         let mut options = AddOptions::default();
+        options.lineage = lineage;
         options.annotations = annotations.into_iter().flatten().map(annotation).collect();
         options.allow_new_index_values = allow_new_index_values;
         if let Some(owner) = owner {
@@ -499,10 +505,19 @@ impl Lake {
     }
 
     /// Adds the sort keys of `data` to the index without features.
-    fn add_index_rows(&self, py: Python<'_>, data: Bound<'_, PyAny>) -> PyResult<()> {
+    #[pyo3(signature = (data, *, lineage = None))]
+    fn add_index_rows(
+        &self,
+        py: Python<'_>,
+        data: Bound<'_, PyAny>,
+        lineage: Option<String>,
+    ) -> PyResult<()> {
         let reader = import_stream(&data)?;
-        py.detach(|| self.inner.add_index_rows(reader.collect::<Result<_, _>>()?))
-            .map_err(to_py)
+        py.detach(|| {
+            self.inner
+                .add_index_rows_with_lineage(reader.collect::<Result<_, _>>()?, lineage)
+        })
+        .map_err(to_py)
     }
 
     /// Where the lake's tables are: a local directory or URL.
@@ -691,6 +706,25 @@ impl Lake {
             .map_err(to_py)
     }
 
+    /// Rows of the lineage table; none when the lake has no lineage table yet.
+    #[pyo3(signature = (predicate = None))]
+    fn lineage(
+        &self,
+        py: Python<'_>,
+        predicate: Option<Bound<'_, PyAny>>,
+    ) -> PyResult<ArrowStream> {
+        let dnf = import_dnf(predicate.as_ref())?;
+        py.detach(|| self.inner.lineage(&dnf))
+            .map(ArrowStream::new)
+            .map_err(to_py)
+    }
+
+    fn lineage_schema(&self, py: Python<'_>) -> PyResult<ArrowSchema> {
+        py.detach(|| self.inner.lineage_schema())
+            .map(|schema| ArrowSchema { schema })
+            .map_err(to_py)
+    }
+
     /// The latest version of every feature, one metadata row each.
     fn latest_features(&self, py: Python<'_>) -> PyResult<ArrowStream> {
         py.detach(|| self.inner.latest_features())
@@ -708,11 +742,13 @@ impl Lake {
 
     /// Registers runtime-computed features; each row is
     /// `(feature_name, expression, root_names)`.
+    #[pyo3(signature = (expressions, owner, lineage = None))]
     fn add_expressions(
         &self,
         py: Python<'_>,
         expressions: Vec<(String, String, Vec<String>)>,
         owner: &str,
+        lineage: Option<String>,
     ) -> PyResult<()> {
         let expressions: Vec<Expression> = expressions
             .into_iter()
@@ -722,8 +758,11 @@ impl Lake {
                 roots,
             })
             .collect();
-        py.detach(|| self.inner.add_expressions(&expressions, owner))
-            .map_err(to_py)
+        py.detach(|| {
+            self.inner
+                .add_expressions_with_lineage(&expressions, owner, lineage)
+        })
+        .map_err(to_py)
     }
 
     /// The comment and tags of each `(feature_name, table_addr)`.
@@ -766,10 +805,16 @@ impl Lake {
 
     /// Moves the latest versions of `features` into one new table; returns its address,
     /// or `None` when they already share one.
-    fn consolidate(&self, py: Python<'_>, features: Vec<String>) -> PyResult<Option<String>> {
+    #[pyo3(signature = (features, lineage = None))]
+    fn consolidate(
+        &self,
+        py: Python<'_>,
+        features: Vec<String>,
+        lineage: Option<String>,
+    ) -> PyResult<Option<String>> {
         py.detach(|| {
             let features: Vec<&str> = features.iter().map(String::as_str).collect();
-            self.inner.consolidate(&features)
+            self.inner.consolidate_with_lineage(&features, lineage)
         })
         .map_err(to_py)
     }

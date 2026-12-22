@@ -37,6 +37,8 @@ pub struct CreateOptions {
     /// Columns to collect file statistics on for data skipping. Empty means the store's
     /// default.
     pub stats_columns: Vec<String>,
+    /// Marks the commit that creates the table, as [`StoredTable::tag_commits`] marks later ones.
+    pub tag: Option<String>,
 }
 
 /// The tables of one lake, addressed by relative names such as `index` or `features/f1`.
@@ -442,7 +444,7 @@ impl TableStore for MemoryStore {
         }))
     }
 
-    async fn create(&self, name: &str, batch: RecordBatch, _options: &CreateOptions) -> Result<()> {
+    async fn create(&self, name: &str, batch: RecordBatch, options: &CreateOptions) -> Result<()> {
         segments(name)?;
         let mut tables = self.tables();
         if tables.contains_key(name) {
@@ -458,7 +460,7 @@ impl TableStore for MemoryStore {
                 batches: vec![batch],
                 number: 0,
                 committed: now_micros(),
-                tag: None,
+                tag: options.tag.clone(),
                 previous: None,
             }),
         );

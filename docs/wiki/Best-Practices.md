@@ -29,6 +29,18 @@ result = lake.read(meta)
 
 ______________________________________________________________________
 
+## Record Where Your Data Came From
+
+Pass `lineage=` to every write so you can later find which sources, code and run produced a feature version. Use
+`lake.history(feature)` and `lake.upstream(feature)` to read it back. See [Lineage](Lineage).
+
+```python
+lake.add_features(df, owner="my-team", lineage={"sources": [{"uri": "s3://vendor/eod.parquet", "etag": "9b2c"}]})
+lake.history("feature_0")
+```
+
+______________________________________________________________________
+
 ## Batch Writes to Minimise Index Work
 
 Each write of stored features or targets (`add_features()`, `add_targets()`, `add_as_of_features()` and

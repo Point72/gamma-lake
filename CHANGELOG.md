@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+* [feature] Record write lineage. Every write method accepts `lineage=` (`Lineage`, `SourceRef`, `CodeRef`, `RunRef`). Each write's transaction id is its `write_id`: it keys a row of a new `lineage` table, committed and rolled back with the write, holding the caller's lineage and facts the core records (time, operation, owner, features, tables written, row count, sort-key range, feature versions read), plus the user, host, package versions and Ray job id the Python package captures; it is stamped on new `feature_metadata` rows (new nullable `write_id` and `created_at` columns); and it marks every Delta commit of the write, now including the commit that creates a table. Query it with `GammaFeatureLake.lineage`, `lineage_frame`, `history` and `upstream`, or `NativeLake.lineage` and `scan_lineage`. `restore_to_timestamp` also restores the lineage table. Existing lakes need no migration.
+* [feature] `LineageCapture` (`GammaFeatureLake.lineage_capture`, `NativeLake(lineage_capture=...)`) turns off or overrides the capture of user, host and environment, and `lineage_path` names the lineage table.
+* [feature] The Rust crate records lineage through `AddOptions::lineage`, `Lake::add_index_rows_with_lineage`, `Lake::add_expressions_with_lineage` and `Lake::consolidate_with_lineage`, reads it with `Lake::lineage`, and takes `LakeOptions::lineage_path` and `CreateOptions::tag`.
 * [feature] Read and write lakes through a Rust core; `gammalake.native.NativeLake` exposes it directly to Python.
 * [feature] The `gamma_lake` Rust crate exposes the core: `Lake` reads and writes lakes over any `TableStore` backend, and `Lake::read_async` reads without blocking.
 * [feature] The Rust `Error`, `Op`, `OverlapMode` and `SignalType` enums and the option structs (`LakeOptions`, `AddOptions`, `CreateOptions`, `DeltaOptions`) are `#[non_exhaustive]`.

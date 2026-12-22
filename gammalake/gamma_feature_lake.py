@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import os
 import sys
 import uuid
@@ -22,7 +23,8 @@ from ccflow.exttypes.polars import PolarsExpression
 from packaging import version
 from pydantic import ConfigDict, Field, PrivateAttr, model_validator, validate_call
 
-from gammalake.abstract import BaseFeatureLake, Comparable, UninitializedDeltaLakeException
+from gammalake.abstract import BaseFeatureLake, Comparable, MissingFeaturesException, UninitializedDeltaLakeException
+from gammalake.lineage import Lineage, LineageCapture
 from gammalake.native import ConflictError, DeltaOptions, NativeLake, PartialWriteError, UnsupportedError
 
 __all__ = ("ConflictError", "DeltaOptions", "GammaFeatureLake", "PartialWriteError", "UnsupportedError")
@@ -61,6 +63,12 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
         "transaction_log", description="The name of the DeltaTable holding the transaction log, which tracks the status of every write."
     )
     index_path: str = Field("index", description="The name of the DeltaTable holding the global index.")
+    lineage_path: str = Field(
+        "lineage", description="The name of the DeltaTable holding one lineage row per write; created by the first write when missing."
+    )
+    lineage_capture: LineageCapture = Field(
+        default_factory=LineageCapture, description="Which facts about the machine performing a write (user, host, environment) are recorded."
+    )
     table_name_prefix: str = Field(
         "",
         description="Optional prefix prepended to the address of every data table this lake creates. "
@@ -156,6 +164,11 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
         return os.path.join(self.base_path, self.transaction_log_path)
 
     @property
+    def lineage_table(self) -> str:
+        """Convenience method to find the correct path for this feature store's lineage table"""
+        return os.path.join(self.base_path, self.lineage_path)
+
+    @property
     def compression(self) -> str:
         """Deprecated: ``delta_options.compression``."""
         _warn_moved(["compression"])
@@ -184,6 +197,141 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
     def transaction_log_frame(self) -> pl.LazyFrame:
         """This feature store's transaction log. A transaction's current status is its row with the latest ``updated_at``."""
         return self._native_lake().scan_transaction_log()
+
+    @ensure_deltalake_is_initialized
+    def lineage_frame(self) -> pl.LazyFrame:
+        """This feature store's lineage table: one row per write. Empty for lakes created before it existed, until their next write."""
+        return self._native_lake().scan_lineage()
+
+    @ensure_deltalake_is_initialized
+    def lineage(
+        self,
+        features: list[str] | None = None,
+        start: Comparable | None = None,
+        end: Comparable | None = None,
+        written_after: datetime | None = None,
+        written_before: datetime | None = None,
+    ) -> pl.DataFrame:
+        """Return lineage rows for writes, oldest first.
+
+        ``write_id`` is also the ``transaction_id`` of the write in the transaction log and marks
+        every Delta commit the write made (``gammaLakeTag`` in the commit's ``commitInfo``). Nested
+        columns (``sources``, ``inputs``, ``code``, ``run``, ``parameters``, ``tags``,
+        ``environment``) are JSON strings; decode them with ``pl.col(...).str.json_decode()``.
+
+        Args:
+            features: Only writes that wrote at least one of these features.
+            start: Only writes whose primary-sort-key range ends at or after ``start``.
+            end: Only writes whose primary-sort-key range starts at or before ``end``.
+            written_after: Only writes made at or after this time.
+            written_before: Only writes made at or before this time.
+
+        """
+        lf = self.lineage_frame()
+        if features is not None:
+            lf = lf.filter(pl.col("feature_names").list.eval(pl.element().is_in(features)).list.any())
+        if start is not None:
+            lf = lf.filter(pl.col("range_end").is_null() | (pl.col("range_end") >= start))
+        if end is not None:
+            lf = lf.filter(pl.col("range_start").is_null() | (pl.col("range_start") <= end))
+        if written_after is not None:
+            lf = lf.filter(pl.col("written_at") >= written_after)
+        if written_before is not None:
+            lf = lf.filter(pl.col("written_at") <= written_before)
+        return lf.collect().sort("written_at")
+
+    @ensure_deltalake_is_initialized
+    def history(self, feature: str) -> pl.DataFrame:
+        """Return the write timeline of one feature, oldest first.
+
+        Each row is a write that touched ``feature``, with the feature ``version`` and ``table_addr``
+        in effect after it. Writes that do not create a new version, such as appends, carry the
+        current version forward. Versions created before lineage was recorded appear once, with
+        null ``written_at`` and ``write_id``.
+
+        Raises:
+            MissingFeaturesException: If ``feature`` is not registered.
+
+        """
+        metadata = self.feature_metadata_frame().filter(pl.col("feature_name") == feature).collect()
+        if metadata.is_empty():
+            raise MissingFeaturesException(f"Feature not found in lake: {feature}")
+        stamps = {"write_id": pl.String, "created_at": pl.Datetime("us", "UTC")}
+        metadata = metadata.with_columns(**{name: pl.lit(None, dtype=dtype) for name, dtype in stamps.items() if name not in metadata.columns})
+        versions = metadata.select("version", "table_addr", "signal_type", "write_id", "created_at", "owner")
+        writes = self.lineage(features=[feature]).drop("signal_type", "feature_names", "table_addrs")
+        unstamped = metadata.filter(pl.col("write_id").is_null())["version"].max()
+        timeline = (
+            writes.join(versions.select("write_id", "version").filter(pl.col("write_id").is_not_null()), on="write_id", how="left")
+            .sort("written_at")
+            .with_columns(pl.col("version").forward_fill().fill_null(pl.lit(unstamped, pl.Int64)))
+            .join(versions.select("version", "table_addr", "signal_type"), on="version", how="left")
+        )
+        unrecorded = versions.join(writes.select("write_id"), on="write_id", how="anti").rename({"created_at": "written_at"})
+        return (
+            pl.concat([unrecorded, timeline], how="diagonal_relaxed")
+            .sort("written_at", "version", nulls_last=False)
+            .select(
+                "version", "table_addr", "signal_type", "written_at", "write_id", *[c for c in writes.columns if c not in ("written_at", "write_id")]
+            )
+        )
+
+    @ensure_deltalake_is_initialized
+    def upstream(self, feature: str, version: int | None = None, max_depth: int | None = None) -> pl.DataFrame:
+        """Walk the provenance graph of a feature version (latest by default), breadth first.
+
+        Edges are, by ``kind``:
+
+        - ``feature``: a stored feature a runtime-computed feature reads, at the version recorded
+          in the ``inputs`` of the write that registered it.
+        - ``previous_version``: the prior version of the same feature, whose rows an overlap or a
+          consolidation carried into this version.
+        - ``snapshot``: an entry of ``Lineage.upstream_snapshots`` on a write to this version.
+        - ``source``: an entry of ``Lineage.sources`` on a write to this version; ``detail`` holds it as JSON.
+
+        ``feature`` and ``previous_version`` edges are followed; ``depth`` is the distance from the
+        requested feature.
+
+        Raises:
+            MissingFeaturesException: If ``feature`` (or ``version``) is not registered.
+
+        """
+        schema = {
+            "feature_name": pl.String,
+            "version": pl.Int64,
+            "depth": pl.Int64,
+            "kind": pl.String,
+            "upstream": pl.String,
+            "upstream_version": pl.Int64,
+            "write_id": pl.String,
+            "detail": pl.String,
+        }
+        metadata = self.feature_metadata_frame().collect()
+        edges, seen, queue = [], set(), [(feature, version, 1)]
+        while queue:
+            name, ver, depth = queue.pop(0)
+            rows = metadata.filter(pl.col("feature_name") == name)
+            ver = rows["version"].max() if ver is None else ver
+            if rows.filter(pl.col("version") == ver).is_empty():
+                raise MissingFeaturesException(f"Feature version not found in lake: {name}@{ver}")
+            if (name, ver) in seen or (max_depth is not None and depth > max_depth):
+                continue
+            seen.add((name, ver))
+            found = []
+            writes = self.history(name).filter(pl.col("version") == ver)
+            if rows.filter(pl.col("version") == ver)["signal_type"][0] == "runtime_computed":
+                for write in writes.iter_rows(named=True):
+                    found.extend(("feature", i["feature_name"], i["version"], write["write_id"], None) for i in json.loads(write["inputs"] or "[]"))
+            elif ver > 0:
+                found.append(("previous_version", name, ver - 1, None, None))
+            for write in writes.iter_rows(named=True):
+                found.extend(("snapshot", snapshot, None, write["write_id"], None) for snapshot in write["upstream_snapshots"] or [])
+                found.extend(("source", src["uri"], None, write["write_id"], json.dumps(src)) for src in json.loads(write["sources"] or "[]"))
+            for kind, upstream, upstream_version, write_id, detail in found:
+                edges.append((name, ver, depth, kind, upstream, upstream_version, write_id, detail))
+                if kind in ("feature", "previous_version"):
+                    queue.append((upstream, upstream_version, depth + 1))
+        return pl.DataFrame(edges, schema=schema, orient="row")
 
     @ensure_deltalake_is_initialized
     def feature_metadata_frame(self, start: Comparable | None = None, end: Comparable | None = None) -> pl.LazyFrame:
@@ -253,6 +401,8 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
     @ensure_deltalake_is_initialized
     def restore_to_timestamp(self, timestamp: datetime) -> GammaFeatureLake:
         """Reverts the lake to its state at ``timestamp`` and returns it; see :meth:`NativeLake.restore_to_timestamp`.
+
+        The lineage table is restored too, so writes after ``timestamp`` leave no lineage rows.
 
         Args:
             timestamp: Timezone-aware cutoff; commits after it are reverted.
@@ -366,6 +516,8 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
             "feature_metadata_path": self.feature_metadata_path,
             "table_metadata_path": self.table_metadata_path,
             "transaction_log_path": self.transaction_log_path,
+            "lineage_path": self.lineage_path,
+            "lineage_capture": self.lineage_capture,
             "primary_sort_key": self.primary_sort_key,
             "table_name_prefix": self.table_name_prefix,
             "delta_options": self.delta_options,
@@ -398,6 +550,7 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
         comments: Mapping[str, str] | None = None,
         tags: Mapping[str, Sequence[str]] | None = None,
         allow_new_index_values: bool = True,
+        lineage: Lineage | dict | None = None,
     ) -> None:
         """Writes the columns of ``df`` as ``signal_type`` features.
 
@@ -409,6 +562,7 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
                 one as it was; ``"merge"`` upserts into the existing table.
             allow_new_index_values: If ``False``, raise ``ValueError`` and write nothing when ``df`` holds
                 keys that are not in the index.
+            lineage: Provenance recorded in the write's row of the ``lineage`` table.
 
         """
         annotated = [*(comments or {}), *(tags or {})]
@@ -416,9 +570,9 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
             raise ValueError(f"comments and tags name columns that are not written features: {unknown}")
         native = self._native_lake()
         if allow_new_index_values and set(df.columns) <= set(self.sort_keys):
-            native.add_index_rows(df)
+            native.add_index_rows(df, lineage)
         else:
-            native._add(df, signal_type, owner, overlap_mode, feature_params, comments, tags, allow_new_index_values)
+            native._add(df, signal_type, owner, overlap_mode, feature_params, comments, tags, allow_new_index_values, lineage)
 
     @ensure_deltalake_is_initialized
     def add_targets(
@@ -430,6 +584,7 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
         tags: Mapping[str, Sequence[str]] | None = None,
         *,
         allow_new_index_values: bool = True,
+        lineage: Lineage | dict | None = None,
     ) -> None:
         """Add target columns to the lake; see :meth:`add_features`."""
         self._add(
@@ -440,6 +595,7 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
             comments=comments,
             tags=tags,
             allow_new_index_values=allow_new_index_values,
+            lineage=lineage,
         )
 
     @ensure_deltalake_is_initialized
@@ -452,6 +608,7 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
         tags: Mapping[str, Sequence[str]] | None = None,
         *,
         allow_new_index_values: bool = True,
+        lineage: Lineage | dict | None = None,
     ) -> None:
         """Add feature columns to the lake.
 
@@ -465,6 +622,9 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
 
         Keys of ``df`` that are not in the index are added to it. With
         ``allow_new_index_values=False``, they raise ``ValueError`` instead, and nothing is written.
+
+        ``lineage`` (a :class:`~gammalake.Lineage` or an equivalent ``dict``) records where the data
+        came from in the write's row of the ``lineage`` table; see :meth:`lineage`.
         """
         self._add(
             df=df,
@@ -474,11 +634,12 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
             comments=comments,
             tags=tags,
             allow_new_index_values=allow_new_index_values,
+            lineage=lineage,
         )
 
     @ensure_deltalake_is_initialized
     @validate_call(config=ConfigDict(arbitrary_types_allowed=True))
-    def add_index_rows(self, df: pl.DataFrame) -> None:
+    def add_index_rows(self, df: pl.DataFrame, lineage: Lineage | dict | None = None) -> None:
         """Extend the global index without adding features.
 
         No feature or table metadata is created. Tables holding a feature or target version are
@@ -487,9 +648,10 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
 
         Args:
             df: A DataFrame containing the sort-key columns. Other columns are ignored.
+            lineage: Provenance recorded in the write's row of the ``lineage`` table.
 
         """
-        self._native_lake().add_index_rows(df.select(self.sort_keys))
+        self._native_lake().add_index_rows(df.select(self.sort_keys), lineage)
 
     @ensure_deltalake_is_initialized
     def sort_tables(self) -> list[str]:
@@ -503,7 +665,7 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
         return self._native_lake().sort_tables()
 
     @ensure_deltalake_is_initialized
-    def consolidate_feature_groups(self, features: list[str]) -> str | None:
+    def consolidate_feature_groups(self, features: list[str], lineage: Lineage | dict | None = None) -> str | None:
         """Merge the current FeatureGroup tables for the given features into one table.
 
         Only ``"feature"`` and ``"target"`` signal types may be consolidated. Each feature
@@ -511,6 +673,8 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
 
         Args:
             features: Feature names to consolidate. They should share an update cadence.
+            lineage: Provenance recorded in the ``lineage`` table. The consolidated feature versions
+                are recorded as its ``inputs``.
 
         Returns:
             The new table address, or ``None`` if the features are already consolidated.
@@ -519,7 +683,7 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
             MissingFeaturesException: If any requested feature does not exist.
             ValueError: If any requested feature has a non-consolidatable signal type.
         """
-        return self._native_lake().consolidate_feature_groups(features)
+        return self._native_lake().consolidate_feature_groups(features, lineage)
 
     @ensure_deltalake_is_initialized
     def add_as_of_features(
@@ -532,6 +696,7 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
         tags: Mapping[str, Sequence[str]] | None = None,
         *,
         allow_new_index_values: bool = True,
+        lineage: Lineage | dict | None = None,
     ) -> None:
         """Add as-of feature columns; see :meth:`add_features` for ``comments`` and ``tags``."""
         self._add(
@@ -543,6 +708,7 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
             comments=comments,
             tags=tags,
             allow_new_index_values=allow_new_index_values,
+            lineage=lineage,
         )
 
     @ensure_deltalake_is_initialized
@@ -555,6 +721,7 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
         tags: Mapping[str, Sequence[str]] | None = None,
         *,
         allow_new_index_values: bool = True,
+        lineage: Lineage | dict | None = None,
     ) -> None:
         """Add sparse features to this FeatureLake.
 
@@ -577,15 +744,24 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
             comments=comments,
             tags=tags,
             allow_new_index_values=allow_new_index_values,
+            lineage=lineage,
         )
 
     @ensure_deltalake_is_initialized
-    def add_runtime_computed_features(self, exprs: list[PolarsExpression], owner: str = "missing_owner") -> None:
-        """Add (and possibly increment the version) a serialized expression representing an adhoc runtime feature computation"""
-        self._native_lake().add_runtime_computed_features(exprs, owner)
+    def add_runtime_computed_features(
+        self, exprs: list[PolarsExpression], owner: str = "missing_owner", lineage: Lineage | dict | None = None
+    ) -> None:
+        """Add (and possibly increment the version) a serialized expression representing an adhoc runtime feature computation.
+
+        The latest versions of the stored features the expressions read are recorded as the ``inputs``
+        of the write's row of the ``lineage`` table.
+        """
+        self._native_lake().add_runtime_computed_features(exprs, owner, lineage)
 
     @ensure_deltalake_is_initialized
-    def add_runtime_transforms(self, features: list[str], transforms: list[str], owner: str = "missing_owner") -> None:
+    def add_runtime_transforms(
+        self, features: list[str], transforms: list[str], owner: str = "missing_owner", lineage: Lineage | dict | None = None
+    ) -> None:
         """Register row-local transforms over stored features as runtime features.
 
         This convenience wrapper over :meth:`add_runtime_computed_features` registers every
@@ -603,6 +779,7 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
                 ``missing``, ``nan``, ``negative``, ``nonzero``, ``positive``, ``reciprocal``,
                 ``sign``, ``signed_log1p``, and ``squared``.
             owner: Owner recorded for each generated runtime feature.
+            lineage: Provenance recorded in the write's row of the ``lineage`` table.
 
         Raises:
             ValueError: If either list is empty or contains duplicates, a transform is unknown,
@@ -634,7 +811,7 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
             raise ValueError(f"Runtime transform feature names conflict with sort keys: {conflicts}")
 
         expressions = [builders[transform](pl.col(feature)).alias(f"{feature}__{transform}") for feature in features for transform in transforms]
-        self.add_runtime_computed_features(expressions, owner=owner)
+        self.add_runtime_computed_features(expressions, owner=owner, lineage=lineage)
 
     @staticmethod
     def merge(

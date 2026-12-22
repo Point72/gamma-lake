@@ -571,7 +571,7 @@ def test_registrations_written_by_polars_read_and_extend(tmp_path):
         {"feature_name": ["a"], "version": [0], "table_addr": ["n/a"], "owner": ["x"], "signal_type": ["runtime_computed"]},
         schema_overrides={"version": pl.Int64},
     ).with_columns(feature_params=pl.lit((pl.col("f1") + 1).alias("a").meta.serialize(format="json")))
-    legacy.write_delta(str(tmp_path / "feature_metadata"), mode="append")
+    legacy.write_delta(str(tmp_path / "feature_metadata"), mode="append", delta_write_options={"schema_mode": "merge"})
     assert fs.read(["a"])["a"].to_list()[:2] == [2.0, 2.1]
     fs.add_runtime_computed_features([(pl.col("a") * 2).alias("b")])
     got = fs.read(["b"])
@@ -863,7 +863,9 @@ def test_features_sharing_a_table_are_each_read_their_own_way(tmp_path):
     params = json.dumps({"strategy": "backward", "allow_exact_matches": False})
     addr = fs.feature_metadata_frame().collect()["table_addr"][0]
     version = {"feature_name": ["a"], "version": pa.array([1], pa.int64()), "table_addr": [addr], "owner": ["0.2"]}
-    write_deltalake(fs.feature_metadata, pa.table(version | {"signal_type": ["as_of_feature"], "feature_params": [params]}), mode="append")
+    write_deltalake(
+        fs.feature_metadata, pa.table(version | {"signal_type": ["as_of_feature"], "feature_params": [params]}), mode="append", schema_mode="merge"
+    )
     metadata = fs.feature_metadata_frame().collect()
     rows = pl.concat([metadata.filter((pl.col("feature_name") == "a") & (pl.col("version") == 1)), metadata.filter(pl.col("feature_name") == "b")])
     assert rows["table_addr"].n_unique() == 1 and rows["signal_type"].to_list() == ["as_of_feature", "feature"]
