@@ -2572,6 +2572,8 @@ dependencies = [
 name = "gamma_lake_py"
 version = "0.2.0"
 dependencies = [
+ "arrow-array",
+ "arrow-schema",
  "datafusion-ffi",
  "gamma_lake",
  "mimalloc",
