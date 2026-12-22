@@ -1,55 +1,34 @@
-[workspace]
-members = ["capi"]
-default-members = [".", "capi"]
-resolver = "2"
-
-[workspace.package]
+[package]
+name = "gamma_lake"
 version = "0.2.0"
 authors = ["Point72, L.P. <OpenSource@point72.com>"]
 edition = "2021"
 license = "Apache-2.0"
-repository = "https://github.com/Point72/gamma-lake"
-rust-version = "1.95"
-categories = ["database", "science"]
-
-[workspace.dependencies]
-# `arrow` and `datafusion` must be the versions deltalake uses.
-arrow = { version = "59", default-features = false, features = ["ffi"] }
-datafusion = { version = "55.2", default-features = false, features = ["recursive_protection"] }
-deltalake = { version = "=1.1.2", default-features = false, features = ["rustls", "datafusion"] }
-async-trait = "0.1"
-futures = "0.3"
-serde_json = "1"
-tempfile = "3"
-tokio = { version = "1", features = ["rt-multi-thread", "time"] }
-url = "2"
-
-[package]
-name = "gamma_lake"
-version.workspace = true
-authors.workspace = true
-edition.workspace = true
-license.workspace = true
-repository.workspace = true
-rust-version.workspace = true
-categories.workspace = true
 readme = "../README.md"
-description = "High-performance feature store built on Delta Lake with Arrow and DataFusion APIs"
+repository = "https://github.com/Point72/gamma-lake"
+description = "High-performance feature store built on Delta Lake with a Rust core"
 keywords = ["feature-store", "delta-lake", "arrow", "datafusion"]
+categories = ["database", "science"]
 # Lakes written by the pure-Python gamma-lake, used by the parity tests; 9 MB.
 exclude = ["tests/fixtures"]
 
+[lib]
+name = "gamma_lake"
+path = "src/lib.rs"
+crate-type = ["rlib"]
+
 [dependencies]
-arrow.workspace = true
-async-trait.workspace = true
+# `arrow` and `datafusion` must be the versions deltalake uses.
+arrow = { version = "59", default-features = false, features = ["ffi"] }
+async-trait = "0.1"
 base64 = "0.22"
-datafusion.workspace = true
-deltalake.workspace = true
-futures.workspace = true
-serde_json.workspace = true
+datafusion = { version = "55.2", default-features = false, features = ["recursive_protection"] }
+deltalake = { version = "=1.1.2", default-features = false, features = ["rustls", "datafusion"] }
+futures = "0.3"
+serde_json = "1"
 thiserror = "2"
-tokio.workspace = true
-url.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+url = "2"
 uuid = { version = "1", features = ["v4"] }
 
 [features]
@@ -60,14 +39,16 @@ azure = ["deltalake/azure"]
 gcs = ["deltalake/gcs"]
 
 [dev-dependencies]
-datafusion = { workspace = true, features = ["sql"] }
-tempfile.workspace = true
+datafusion = { version = "55.2", default-features = false, features = ["recursive_protection", "sql"] }
+tempfile = "3"
 
-[profile.release]
-strip = "symbols"
+[workspace]
+members = [
+    ".",
+    "capi",
+]
 
 # Every test binary links datafusion and deltalake; with their debuginfo, parallel links outgrow
 # CI runner memory.
 [profile.dev.package."*"]
 debug = false
-
