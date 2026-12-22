@@ -11,13 +11,8 @@ pub enum Error {
     MissingFeatures(Vec<String>),
     #[error("not registered as target signals: {0:?}")]
     MisregisteredTargets(Vec<String>),
-    #[error(
-        "feature {feature:?} has signal type {signal_type:?}, which the Rust core cannot read yet"
-    )]
-    Unsupported {
-        feature: String,
-        signal_type: String,
-    },
+    #[error("feature {feature:?} has signal type {signal_type:?}, which the Rust core cannot read yet")]
+    Unsupported { feature: String, signal_type: String },
     /// A write the Rust core does not handle yet, detected before anything was written.
     #[error("unsupported input: {0}")]
     UnsupportedInput(String),

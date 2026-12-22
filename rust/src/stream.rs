@@ -89,9 +89,7 @@ impl BatchStream {
 
     fn fail(&mut self, message: String) -> Option<Result<RecordBatch, ArrowError>> {
         self.source = None;
-        Some(Err(ArrowError::ExternalError(
-            message.replace('\0', "\\0").into(),
-        )))
+        Some(Err(ArrowError::ExternalError(message.replace('\0', "\\0").into())))
     }
 }
 
@@ -109,9 +107,7 @@ impl Iterator for BatchStream {
     fn next(&mut self) -> Option<Self::Item> {
         let next = match self.source.as_mut()? {
             Source::Memory(batches) => return batches.next().map(Ok),
-            Source::Plan(stream) => {
-                catch_unwind(AssertUnwindSafe(|| runtime::block_on(stream.next())))
-            }
+            Source::Plan(stream) => catch_unwind(AssertUnwindSafe(|| runtime::block_on(stream.next()))),
         };
         match next {
             Ok(Ok(Some(Ok(batch)))) => Some(Ok(batch)),
@@ -121,10 +117,7 @@ impl Iterator for BatchStream {
                 None
             }
             Ok(Err(e)) => self.fail(e.to_string()),
-            Err(payload) => self.fail(format!(
-                "gamma-lake stream panicked: {}",
-                panic_message(payload.as_ref())
-            )),
+            Err(payload) => self.fail(format!("gamma-lake stream panicked: {}", panic_message(payload.as_ref()))),
         }
     }
 }
@@ -155,9 +148,7 @@ mod tests {
         RecordBatch::try_new(schema(), vec![Arc::new(Int64Array::from(vec![7]))]).unwrap()
     }
 
-    fn exported(
-        items: impl Stream<Item = DfResult<RecordBatch>> + Send + 'static,
-    ) -> FFI_ArrowArrayStream {
+    fn exported(items: impl Stream<Item = DfResult<RecordBatch>> + Send + 'static) -> FFI_ArrowArrayStream {
         let stream = RecordBatchStreamAdapter::new(schema(), items);
         FFI_ArrowArrayStream::new(Box::new(BatchStream::from_plan(Box::pin(stream))))
     }
@@ -180,11 +171,7 @@ mod tests {
 
     #[test]
     fn errors_are_reported_then_the_stream_ends() {
-        let items = futures::stream::iter(vec![
-            Ok(batch()),
-            Err(DataFusionError::Execution("bad\0value".into())),
-            Ok(batch()),
-        ]);
+        let items = futures::stream::iter(vec![Ok(batch()), Err(DataFusionError::Execution("bad\0value".into())), Ok(batch())]);
         let mut stream = exported(items);
         let (rc, kept) = next(&mut stream);
         assert_eq!(rc, 0);

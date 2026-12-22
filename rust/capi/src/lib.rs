@@ -9,10 +9,7 @@
 pub mod abi;
 pub mod ffi;
 
-pub use abi::{
-    abi_compatible, assert_abi_compatible, ABI_MIN_COMPATIBLE_MINOR, ABI_VERSION_MAJOR,
-    ABI_VERSION_MINOR, ABI_VERSION_PATCH,
-};
+pub use abi::{abi_compatible, assert_abi_compatible, ABI_MIN_COMPATIBLE_MINOR, ABI_VERSION_MAJOR, ABI_VERSION_MINOR, ABI_VERSION_PATCH};
 pub use ffi::{lake_into_handle, GammaLake};
 
 /// Writes the major, minor and patch version of the ABI this library implements through each
@@ -47,16 +44,9 @@ mod tests {
         let mut minor = 0;
         let mut patch = 0;
         unsafe { gamma_lake_abi_version(&mut major, &mut minor, &mut patch) };
-        assert_eq!(
-            format!("{major}.{minor}.{patch}"),
-            env!("CARGO_PKG_VERSION")
-        );
+        assert_eq!(format!("{major}.{minor}.{patch}"), env!("CARGO_PKG_VERSION"));
         unsafe {
-            gamma_lake_abi_version(
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            );
+            gamma_lake_abi_version(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
         }
     }
 }

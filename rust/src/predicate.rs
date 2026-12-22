@@ -2,10 +2,7 @@
 
 use arrow::array::{Array, ArrayRef, BooleanArray, Scalar};
 use arrow::compute::kernels::cmp::{eq, gt, gt_eq, lt, lt_eq, neq};
-use arrow::compute::{
-    and_kleene, cast_with_options, filter_record_batch, is_not_null, is_null, or_kleene,
-    CastOptions,
-};
+use arrow::compute::{and_kleene, cast_with_options, filter_record_batch, is_not_null, is_null, or_kleene, CastOptions};
 use arrow::datatypes::{DataType, Schema};
 use arrow::record_batch::RecordBatch;
 use datafusion::common::{Column, ScalarValue, TableReference};
@@ -48,11 +45,7 @@ impl std::str::FromStr for Op {
             "not_in" => Op::NotIn,
             "is_null" => Op::IsNull,
             "is_not_null" => Op::IsNotNull,
-            other => {
-                return Err(Error::InvalidPredicate(format!(
-                    "unknown operator {other:?}"
-                )))
-            }
+            other => return Err(Error::InvalidPredicate(format!("unknown operator {other:?}"))),
         })
     }
 }
@@ -133,9 +126,7 @@ fn term_mask(batch: &RecordBatch, term: &Term) -> Result<BooleanArray> {
     match term.op {
         Op::IsNull => return Ok(is_null(values.as_ref())?),
         Op::IsNotNull => return Ok(is_not_null(values.as_ref())?),
-        Op::In if term.values.is_empty() => {
-            return Ok(BooleanArray::from(vec![false; batch.num_rows()]))
-        }
+        Op::In if term.values.is_empty() => return Ok(BooleanArray::from(vec![false; batch.num_rows()])),
         Op::NotIn if term.values.is_empty() => return Ok(is_not_null(values.as_ref())?),
         _ => {}
     }
@@ -153,14 +144,8 @@ fn term_mask(batch: &RecordBatch, term: &Term) -> Result<BooleanArray> {
         }
     };
     match term.op {
-        Op::In => {
-            Ok((1..literals.len())
-                .try_fold(compare(0)?, |mask, i| or_kleene(&mask, &compare(i)?))?)
-        }
-        Op::NotIn => {
-            Ok((1..literals.len())
-                .try_fold(compare(0)?, |mask, i| and_kleene(&mask, &compare(i)?))?)
-        }
+        Op::In => Ok((1..literals.len()).try_fold(compare(0)?, |mask, i| or_kleene(&mask, &compare(i)?))?),
+        Op::NotIn => Ok((1..literals.len()).try_fold(compare(0)?, |mask, i| and_kleene(&mask, &compare(i)?))?),
         op => {
             if literals.len() != 1 {
                 return Err(Error::InvalidPredicate(format!(
@@ -245,25 +230,17 @@ enum Family {
 fn family(data_type: &DataType) -> Family {
     use DataType::*;
     match data_type {
-        Int8 | Int16 | Int32 | Int64 | UInt8 | UInt16 | UInt32 | UInt64 | Float16 | Float32
-        | Float64 | Decimal128(..) | Decimal256(..) => Family::Numeric,
+        Int8 | Int16 | Int32 | Int64 | UInt8 | UInt16 | UInt32 | UInt64 | Float16 | Float32 | Float64 | Decimal128(..) | Decimal256(..) => {
+            Family::Numeric
+        }
         Utf8 | LargeUtf8 | Utf8View => Family::String,
         Binary | LargeBinary | BinaryView | FixedSizeBinary(_) => Family::Binary,
         Boolean => Family::Boolean,
         Date32 | Date64 => Family::Date,
-        Timestamp(_, tz) => Family::Timestamp {
-            zoned: tz.is_some(),
-        },
+        Timestamp(_, tz) => Family::Timestamp { zoned: tz.is_some() },
         Dictionary(_, value) => family(value),
-        List(f) | LargeList(f) | ListView(f) | LargeListView(f) | FixedSizeList(f, _) => {
-            Family::List(Box::new(family(f.data_type())))
-        }
-        Struct(fields) => Family::Struct(
-            fields
-                .iter()
-                .map(|f| (f.name().clone(), family(f.data_type())))
-                .collect(),
-        ),
+        List(f) | LargeList(f) | ListView(f) | LargeListView(f) | FixedSizeList(f, _) => Family::List(Box::new(family(f.data_type()))),
+        Struct(fields) => Family::Struct(fields.iter().map(|f| (f.name().clone(), family(f.data_type()))).collect()),
         other => Family::Other(other.clone()),
     }
 }
@@ -284,10 +261,7 @@ fn cast_literal(values: &ArrayRef, target: &DataType, column: &str) -> Result<Ar
 
 /// Casts `values` to `target` (the value type for dictionaries) when no value changes;
 /// otherwise returns why not.
-pub(crate) fn lossless_cast(
-    values: &ArrayRef,
-    target: &DataType,
-) -> std::result::Result<ArrayRef, String> {
+pub(crate) fn lossless_cast(values: &ArrayRef, target: &DataType) -> std::result::Result<ArrayRef, String> {
     let target = match target {
         DataType::Dictionary(_, value) => value.as_ref(),
         other => other,
@@ -343,11 +317,7 @@ mod tests {
 
     fn schema() -> Schema {
         Schema::new(vec![
-            Field::new(
-                "ts",
-                DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
-                false,
-            ),
+            Field::new("ts", DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())), false),
             Field::new("n", DataType::Int32, true),
             Field::new("s", DataType::Utf8View, true),
         ])
@@ -386,15 +356,9 @@ mod tests {
         let ok = term("n", Op::Eq, Arc::new(Int64Array::from(vec![7])));
         assert!(expr(vec![vec![ok]]).is_ok());
         let overflow = term("n", Op::Eq, Arc::new(Int64Array::from(vec![i64::MAX])));
-        assert!(matches!(
-            expr(vec![vec![overflow]]),
-            Err(Error::InvalidPredicate(_))
-        ));
+        assert!(matches!(expr(vec![vec![overflow]]), Err(Error::InvalidPredicate(_))));
         let fraction = term("n", Op::Eq, Arc::new(Float64Array::from(vec![1.5])));
-        assert!(matches!(
-            expr(vec![vec![fraction]]),
-            Err(Error::InvalidPredicate(_))
-        ));
+        assert!(matches!(expr(vec![vec![fraction]]), Err(Error::InvalidPredicate(_))));
     }
 
     #[test]
@@ -413,11 +377,7 @@ mod tests {
         assert!(expr(vec![vec![string_for_int]]).is_err());
         let null = term("s", Op::Eq, Arc::new(StringArray::from(vec![None::<&str>])));
         assert!(expr(vec![vec![null]]).is_err());
-        let unknown = term(
-            "x",
-            Op::IsNull,
-            Arc::new(Int64Array::from(Vec::<i64>::new())),
-        );
+        let unknown = term("x", Op::IsNull, Arc::new(Int64Array::from(Vec::<i64>::new())));
         assert!(expr(vec![vec![unknown]]).is_err());
     }
 

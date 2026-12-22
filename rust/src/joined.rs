@@ -11,10 +11,9 @@ use std::collections::HashMap;
 use arrow::array::{new_empty_array, Array, ArrayRef, AsArray, Int64Array, UInt32Array};
 use arrow::compute::cast;
 use arrow::datatypes::{
-    DataType, Date32Type, Date64Type, DurationMicrosecondType, DurationMillisecondType,
-    DurationNanosecondType, DurationSecondType, Int16Type, Int32Type, Int64Type, Int8Type,
-    TimeUnit, TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType,
-    TimestampSecondType, UInt16Type, UInt32Type, UInt8Type,
+    DataType, Date32Type, Date64Type, DurationMicrosecondType, DurationMillisecondType, DurationNanosecondType, DurationSecondType, Int16Type,
+    Int32Type, Int64Type, Int8Type, TimeUnit, TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType, TimestampSecondType,
+    UInt16Type, UInt32Type, UInt8Type,
 };
 use arrow::row::{RowConverter, Rows, SortField};
 use serde_json::Value;
@@ -71,8 +70,7 @@ impl AsOfParams {
     /// Arguments Polars rejects are [`Error::InvalidArgument`]. Arguments that cannot change
     /// the values read are accepted and ignored; any others are [`Error::UnsupportedInput`].
     pub fn parse(json: &str) -> Result<Self> {
-        let value: Value = serde_json::from_str(json)
-            .map_err(|e| invalid(format!("as-of feature_params are not valid JSON: {e}")))?;
+        let value: Value = serde_json::from_str(json).map_err(|e| invalid(format!("as-of feature_params are not valid JSON: {e}")))?;
         let Value::Object(map) = value else {
             return Err(invalid("as-of feature_params must be a JSON object".into()));
         };
@@ -84,17 +82,11 @@ impl AsOfParams {
                         "backward" => Strategy::Backward,
                         "forward" => Strategy::Forward,
                         "nearest" => Strategy::Nearest,
-                        _ => {
-                            return Err(invalid(format!(
-                                "as-of strategy must be backward, forward or nearest, not {s:?}"
-                            )))
-                        }
+                        _ => return Err(invalid(format!("as-of strategy must be backward, forward or nearest, not {s:?}"))),
                     }
                 }
                 ("tolerance", Value::Null) => params.tolerance = None,
-                ("tolerance", Value::String(s)) => {
-                    params.tolerance = Some(Tolerance::Nanos(duration_nanos(s)?))
-                }
+                ("tolerance", Value::String(s)) => params.tolerance = Some(Tolerance::Nanos(duration_nanos(s)?)),
                 ("tolerance", Value::Number(n)) => {
                     let units = match (n.as_i64(), n.as_u64()) {
                         (Some(i), _) => i as i128,
@@ -105,11 +97,7 @@ impl AsOfParams {
                     params.tolerance = Some(Tolerance::Units(units))
                 }
                 ("allow_exact_matches", Value::Bool(b)) => params.allow_exact_matches = *b,
-                (
-                    "check_sortedness" | "allow_parallel" | "force_parallel" | "coalesce",
-                    Value::Bool(_),
-                )
-                | ("suffix", Value::String(_)) => {}
+                ("check_sortedness" | "allow_parallel" | "force_parallel" | "coalesce", Value::Bool(_)) | ("suffix", Value::String(_)) => {}
                 _ => {
                     return Err(unsupported(format!(
                         "as-of parameter {key:?} = {value} is not supported by the Rust core"
@@ -146,9 +134,7 @@ impl AsOfParams {
                 };
                 // Polars rejects some tolerances its key type cannot hold.
                 if !(min..=max).contains(units) {
-                    return Err(unsupported(format!(
-                        "as-of tolerance {units} does not fit a {pk} primary key"
-                    )));
+                    return Err(unsupported(format!("as-of tolerance {units} does not fit a {pk} primary key")));
                 }
                 Bound::Units(units.abs())
             }
@@ -157,16 +143,9 @@ impl AsOfParams {
                     DataType::Timestamp(unit, _) | DataType::Duration(unit) => unit_nanos(unit),
                     DataType::Date32 => 86_400_000_000_000,
                     DataType::Date64 => 1_000_000,
-                    _ => {
-                        return Err(invalid(format!(
-                            "a duration tolerance needs a temporal primary key, not {pk}"
-                        )))
-                    }
+                    _ => return Err(invalid(format!("a duration tolerance needs a temporal primary key, not {pk}"))),
                 };
-                Bound::Nanos {
-                    nanos: *nanos,
-                    unit,
-                }
+                Bound::Nanos { nanos: *nanos, unit }
             }
         }))
     }
@@ -188,12 +167,8 @@ fn duration_nanos(s: &str) -> Result<i128> {
     let mut rest = s.strip_prefix('-').unwrap_or(s);
     let mut total = 0i128;
     while !rest.is_empty() {
-        let digits = rest
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(rest.len());
-        let unit_len = rest[digits..]
-            .find(|c: char| c.is_ascii_digit())
-            .unwrap_or(rest.len() - digits);
+        let digits = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+        let unit_len = rest[digits..].find(|c: char| c.is_ascii_digit()).unwrap_or(rest.len() - digits);
         if digits == 0 || unit_len == 0 {
             return Err(malformed());
         }
@@ -207,22 +182,11 @@ fn duration_nanos(s: &str) -> Result<i128> {
             "h" => 3_600_000_000_000,
             "d" => 86_400_000_000_000,
             "w" => 604_800_000_000_000,
-            "mo" | "q" | "y" => {
-                return Err(invalid(format!(
-                    "as-of tolerance {s:?} uses calendar units, which join_asof rejects"
-                )))
-            }
-            "i" => {
-                return Err(unsupported(format!(
-                    "as-of tolerance {s:?} counts index positions"
-                )))
-            }
+            "mo" | "q" | "y" => return Err(invalid(format!("as-of tolerance {s:?} uses calendar units, which join_asof rejects"))),
+            "i" => return Err(unsupported(format!("as-of tolerance {s:?} counts index positions"))),
             _ => return Err(malformed()),
         };
-        total = n
-            .checked_mul(per)
-            .and_then(|v| total.checked_add(v))
-            .ok_or_else(malformed)?;
+        total = n.checked_mul(per).and_then(|v| total.checked_add(v)).ok_or_else(malformed)?;
         rest = &rest[digits + unit_len..];
     }
     Ok(total)
@@ -248,12 +212,7 @@ fn within(distance: i128, bound: Bound) -> bool {
 fn keys(array: &dyn Array) -> Result<Vec<i64>> {
     macro_rules! ints {
         ($t:ty) => {
-            array
-                .as_primitive::<$t>()
-                .values()
-                .iter()
-                .map(|&v| v as i64)
-                .collect()
+            array.as_primitive::<$t>().values().iter().map(|&v| v as i64).collect()
         };
     }
     Ok(match array.data_type() {
@@ -321,20 +280,13 @@ fn converter(columns: &[ArrayRef]) -> Result<Option<RowConverter>> {
     if columns.is_empty() {
         return Ok(None);
     }
-    let fields = columns
-        .iter()
-        .map(|c| SortField::new(c.data_type().clone()))
-        .collect();
+    let fields = columns.iter().map(|c| SortField::new(c.data_type().clone())).collect();
     Ok(Some(RowConverter::new(fields)?))
 }
 
 /// `columns` cast to the types `converter` was built for, as rows.
 fn rows(converter: &RowConverter, columns: &[ArrayRef], types: &[DataType]) -> Result<Rows> {
-    let columns = columns
-        .iter()
-        .zip(types)
-        .map(|(c, t)| cast(c, t))
-        .collect::<Result<Vec<_>, _>>()?;
+    let columns = columns.iter().zip(types).map(|(c, t)| cast(c, t)).collect::<Result<Vec<_>, _>>()?;
     Ok(converter.convert_columns(&columns)?)
 }
 
@@ -361,10 +313,7 @@ impl AsOfTable {
         let values = keys(pk)?;
         let converter = converter(by)?;
         let by_types: Vec<DataType> = by.iter().map(|c| c.data_type().clone()).collect();
-        let by_rows = converter
-            .as_ref()
-            .map(|c| rows(c, by, &by_types))
-            .transpose()?;
+        let by_rows = converter.as_ref().map(|c| rows(c, by, &by_types)).transpose()?;
         let mut members: HashMap<Box<[u8]>, Vec<u32>> = HashMap::new();
         for i in (0..pk.len()).filter(|&i| pk.is_valid(i) && !any_null(by, i)) {
             let key: &[u8] = by_rows.as_ref().map_or(&[], |r| r.row(i).data());
@@ -397,11 +346,7 @@ impl AsOfTable {
     pub fn lookup(&self, by: &[ArrayRef], pk: &ArrayRef) -> Result<UInt32Array> {
         let pk = cast(pk, &self.pk_type)?;
         let values = keys(pk.as_ref())?;
-        let by_rows = self
-            .converter
-            .as_ref()
-            .map(|c| rows(c, by, &self.by_types))
-            .transpose()?;
+        let by_rows = self.converter.as_ref().map(|c| rows(c, by, &self.by_types)).transpose()?;
         Ok((0..pk.len())
             .map(|i| {
                 if pk.is_null(i) || any_null(by, i) {
@@ -425,8 +370,7 @@ pub(crate) struct SparseTable {
 impl SparseTable {
     /// Prepares the table with sort key columns `keys`; `table_addr` names it in errors.
     pub fn new(keys: &[ArrayRef], table_addr: &str) -> Result<Self> {
-        let converter = converter(keys)?
-            .ok_or_else(|| Error::InvalidArgument("a lake needs at least one sort key".into()))?;
+        let converter = converter(keys)?.ok_or_else(|| Error::InvalidArgument("a lake needs at least one sort key".into()))?;
         let types: Vec<DataType> = keys.iter().map(|c| c.data_type().clone()).collect();
         let converted = rows(&converter, keys, &types)?;
         let mut rows = HashMap::with_capacity(converted.num_rows());
@@ -435,17 +379,10 @@ impl SparseTable {
                 continue;
             }
             if rows.insert(Box::from(row.data()), i as u32).is_some() {
-                return Err(integrity(
-                    table_addr,
-                    "a sparse feature table holds the same sort keys twice",
-                ));
+                return Err(integrity(table_addr, "a sparse feature table holds the same sort keys twice"));
             }
         }
-        Ok(Self {
-            types,
-            converter,
-            rows,
-        })
+        Ok(Self { types, converter, rows })
     }
 
     /// For each index row, the table row with the same keys, or null.
@@ -489,16 +426,9 @@ impl AsOfParams {
             Strategy::Forward => (Some(0), tolerance),
             Strategy::Nearest => (tolerance, tolerance),
         };
-        let lower =
-            |values: &ArrayRef| below.and_then(|d| bound_term(pk, Op::GtEq, values, pk_type, -d));
-        let upper =
-            |values: &ArrayRef| above.and_then(|d| bound_term(pk, Op::LtEq, values, pk_type, d));
-        let both = |values: &ArrayRef| {
-            lower(values)
-                .into_iter()
-                .chain(upper(values))
-                .collect::<Vec<_>>()
-        };
+        let lower = |values: &ArrayRef| below.and_then(|d| bound_term(pk, Op::GtEq, values, pk_type, -d));
+        let upper = |values: &ArrayRef| above.and_then(|d| bound_term(pk, Op::LtEq, values, pk_type, d));
+        let both = |values: &ArrayRef| lower(values).into_iter().chain(upper(values)).collect::<Vec<_>>();
         let mut clauses: Vec<Vec<Term>> = vec![];
         for clause in &dnf.0 {
             let mut kept: Vec<Term> = vec![];
@@ -514,16 +444,8 @@ impl AsOfParams {
                     Op::Lt | Op::LtEq => kept.extend(upper(&term.values)),
                     Op::Gt | Op::GtEq => kept.extend(lower(&term.values)),
                     Op::Eq => kept.extend(both(&term.values)),
-                    Op::In
-                        if alternatives.is_none()
-                            && term.values.len() <= MAX_BOUNDED_VALUES
-                            && (below.is_some() || above.is_some()) =>
-                    {
-                        alternatives = Some(
-                            (0..term.values.len())
-                                .map(|i| both(&term.values.slice(i, 1)))
-                                .collect(),
-                        )
+                    Op::In if alternatives.is_none() && term.values.len() <= MAX_BOUNDED_VALUES && (below.is_some() || above.is_some()) => {
+                        alternatives = Some((0..term.values.len()).map(|i| both(&term.values.slice(i, 1))).collect())
                     }
                     _ => {}
                 }
@@ -548,13 +470,7 @@ impl AsOfParams {
 
 /// `column op key`, where `key` is the first of `values` moved by `delta` units of
 /// `pk_type`, or `None` when that is not a valid `pk_type` key.
-fn bound_term(
-    column: &str,
-    op: Op,
-    values: &ArrayRef,
-    pk_type: &DataType,
-    delta: i128,
-) -> Option<Term> {
+fn bound_term(column: &str, op: Op, values: &ArrayRef, pk_type: &DataType, delta: i128) -> Option<Term> {
     let values = if delta == 0 {
         values.clone()
     } else {
@@ -568,11 +484,7 @@ fn bound_term(
             t if t.is_integer() => t.clone(),
             _ => DataType::Int64,
         };
-        let key = cast(
-            &cast(&Int64Array::from(vec![key]), &physical).ok()?,
-            pk_type,
-        )
-        .ok()?;
+        let key = cast(&cast(&Int64Array::from(vec![key]), &physical).ok()?, pk_type).ok()?;
         key.is_valid(0).then_some(key)?
     };
     Some(Term {
@@ -607,37 +519,18 @@ mod tests {
         let left = vec![5, 6, 10];
         let cases = [
             (r#"{}"#, [Some(1), Some(1), Some(4)]),
-            (
-                r#"{"allow_exact_matches": false}"#,
-                [Some(1), Some(1), Some(3)],
-            ),
+            (r#"{"allow_exact_matches": false}"#, [Some(1), Some(1), Some(3)]),
             (r#"{"strategy": "forward"}"#, [Some(2), Some(2), Some(4)]),
-            (
-                r#"{"strategy": "forward", "allow_exact_matches": false}"#,
-                [Some(2), Some(2), None],
-            ),
+            (r#"{"strategy": "forward", "allow_exact_matches": false}"#, [Some(2), Some(2), None]),
             (r#"{"strategy": "nearest"}"#, [Some(3), Some(3), Some(4)]),
-            (
-                r#"{"strategy": "nearest", "allow_exact_matches": false}"#,
-                [Some(3), Some(3), Some(3)],
-            ),
-            (
-                r#"{"strategy": "nearest", "tolerance": 1}"#,
-                [None, Some(3), Some(4)],
-            ),
+            (r#"{"strategy": "nearest", "allow_exact_matches": false}"#, [Some(3), Some(3), Some(3)]),
+            (r#"{"strategy": "nearest", "tolerance": 1}"#, [None, Some(3), Some(4)]),
         ];
         for (json, expected) in cases {
-            assert_eq!(
-                matches(json, right.clone(), left.clone()),
-                expected,
-                "{json}"
-            );
+            assert_eq!(matches(json, right.clone(), left.clone()), expected, "{json}");
         }
         // A tie in distance goes to the later row.
-        assert_eq!(
-            matches(r#"{"strategy": "nearest"}"#, vec![4, 6], vec![5]),
-            [Some(1)]
-        );
+        assert_eq!(matches(r#"{"strategy": "nearest"}"#, vec![4, 6], vec![5]), [Some(1)]);
     }
 
     #[test]
@@ -646,10 +539,7 @@ mod tests {
         let pk = TimestampMicrosecondArray::from(vec![0, 0, 3_600_000_000]).with_timezone("UTC");
         let table = AsOfTable::new(&params(r#"{"tolerance": "1h"}"#), &by, &pk).unwrap();
         let left_by: Vec<ArrayRef> = vec![Arc::new(StringArray::from(vec!["a", "b", "b", "c"]))];
-        let left_pk: ArrayRef = Arc::new(
-            TimestampMicrosecondArray::from(vec![7_200_000_000, 3_600_000_000, 3_600_000_001, 0])
-                .with_timezone("UTC"),
-        );
+        let left_pk: ArrayRef = Arc::new(TimestampMicrosecondArray::from(vec![7_200_000_000, 3_600_000_000, 3_600_000_001, 0]).with_timezone("UTC"));
         let found: Vec<_> = table.lookup(&left_by, &left_pk).unwrap().iter().collect();
         assert_eq!(found, [Some(2), Some(1), None, None]);
 
@@ -674,39 +564,20 @@ mod tests {
             r#"{"tolerance": "1.5d"}"#,
             r#"{"tolerance": "1h-1s"}"#,
         ] {
-            assert!(
-                matches!(AsOfParams::parse(json), Err(Error::InvalidArgument(_))),
-                "{json}"
-            );
+            assert!(matches!(AsOfParams::parse(json), Err(Error::InvalidArgument(_))), "{json}");
         }
-        for json in [
-            r#"{"by": "x"}"#,
-            r#"{"tolerance": "3i"}"#,
-            r#"{"suffix": 1}"#,
-        ] {
-            assert!(
-                matches!(AsOfParams::parse(json), Err(Error::UnsupportedInput(_))),
-                "{json}"
-            );
+        for json in [r#"{"by": "x"}"#, r#"{"tolerance": "3i"}"#, r#"{"suffix": 1}"#] {
+            assert!(matches!(AsOfParams::parse(json), Err(Error::UnsupportedInput(_))), "{json}");
         }
         let duration = params(r#"{"tolerance": "1h"}"#);
-        assert!(matches!(
-            duration.bound(&DataType::Int64),
-            Err(Error::InvalidArgument(_))
-        ));
+        assert!(matches!(duration.bound(&DataType::Int64), Err(Error::InvalidArgument(_))));
         assert!(AsOfTable::new(&duration, &[], &StringArray::from(vec!["x"])).is_err());
         let backward = AsOfParams::default();
         assert!(backward.check(&DataType::Int64).is_ok());
         for pk in [DataType::Float64, DataType::Utf8, DataType::UInt64] {
-            assert!(
-                matches!(backward.check(&pk), Err(Error::UnsupportedInput(_))),
-                "{pk}"
-            );
+            assert!(matches!(backward.check(&pk), Err(Error::UnsupportedInput(_))), "{pk}");
         }
-        assert!(matches!(
-            duration.check(&DataType::Int64),
-            Err(Error::InvalidArgument(_))
-        ));
+        assert!(matches!(duration.check(&DataType::Int64), Err(Error::InvalidArgument(_))));
     }
 
     #[test]
@@ -715,14 +586,8 @@ mod tests {
         // durations compare in nanoseconds, with a day always 24 hours.
         let ignored = params(r#"{"suffix": "_x", "coalesce": false, "check_sortedness": true}"#);
         assert_eq!(ignored, AsOfParams::default());
-        assert_eq!(
-            params(r#"{"tolerance": "-1d2h"}"#).tolerance,
-            Some(Tolerance::Nanos(93_600_000_000_000))
-        );
-        assert_eq!(
-            params(r#"{"tolerance": ""}"#).tolerance,
-            Some(Tolerance::Nanos(0))
-        );
+        assert_eq!(params(r#"{"tolerance": "-1d2h"}"#).tolerance, Some(Tolerance::Nanos(93_600_000_000_000)));
+        assert_eq!(params(r#"{"tolerance": ""}"#).tolerance, Some(Tolerance::Nanos(0)));
         let within = |json: &str, pk: DataType, distance: i64| {
             let bound = params(json).bound(&pk).unwrap().unwrap();
             within(distance as i128, bound)
@@ -739,19 +604,11 @@ mod tests {
         assert!(!within(r#"{"tolerance": 1.9}"#, DataType::Int64, 2));
         assert!(within(r#"{"tolerance": -1}"#, DataType::Int64, 1));
         // Integer tolerances are exact beyond 2^53.
-        assert!(!within(
-            r#"{"tolerance": 9007199254740992}"#,
-            DataType::Int64,
-            9_007_199_254_740_993
-        ));
+        assert!(!within(r#"{"tolerance": 9007199254740992}"#, DataType::Int64, 9_007_199_254_740_993));
         let ms = DataType::Timestamp(TimeUnit::Millisecond, None);
         assert!(within(r#"{"tolerance": "1001us"}"#, ms.clone(), 1));
         assert!(!within(r#"{"tolerance": "999us"}"#, ms, 1));
-        assert!(within(
-            r#"{"tolerance": -9223372036854775808}"#,
-            DataType::Int64,
-            1
-        ));
+        assert!(within(r#"{"tolerance": -9223372036854775808}"#, DataType::Int64, 1));
         assert!(within(r#"{"tolerance": -2147483648}"#, DataType::Int32, 1));
         // Polars rejects tolerances outside the key's physical type.
         for (json, pk) in [
@@ -760,19 +617,13 @@ mod tests {
             (r#"{"tolerance": 2147483648}"#, DataType::Int32),
             (r#"{"tolerance": -1}"#, DataType::UInt32),
         ] {
-            assert!(matches!(
-                params(json).check(&pk),
-                Err(Error::UnsupportedInput(_))
-            ));
+            assert!(matches!(params(json).check(&pk), Err(Error::UnsupportedInput(_))));
         }
     }
 
     #[test]
     fn sparse_lookups_miss_with_null_and_reject_duplicates() {
-        let keys: Vec<ArrayRef> = vec![
-            Arc::new(Int64Array::from(vec![1, 2])),
-            Arc::new(StringArray::from(vec!["a", "a"])),
-        ];
+        let keys: Vec<ArrayRef> = vec![Arc::new(Int64Array::from(vec![1, 2])), Arc::new(StringArray::from(vec!["a", "a"]))];
         let table = SparseTable::new(&keys, "t").unwrap();
         let left: Vec<ArrayRef> = vec![
             Arc::new(Int64Array::from(vec![2, 1, 1])),
@@ -786,10 +637,7 @@ mod tests {
         let found: Vec<_> = table.lookup(&nulls).unwrap().iter().collect();
         assert_eq!(found, [None, None, Some(2)]);
         let dup: Vec<ArrayRef> = vec![Arc::new(Int64Array::from(vec![1, 1]))];
-        assert!(matches!(
-            SparseTable::new(&dup, "t"),
-            Err(Error::Integrity { .. })
-        ));
+        assert!(matches!(SparseTable::new(&dup, "t"), Err(Error::Integrity { .. })));
     }
 
     #[test]
@@ -814,28 +662,15 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        let predicate = |dnf: &Dnf, json: &str| {
-            params(json)
-                .table_predicate(dnf, "t", &DataType::Int64)
-                .unwrap()
-        };
+        let predicate = |dnf: &Dnf, json: &str| params(json).table_predicate(dnf, "t", &DataType::Int64).unwrap();
         let window = Dnf(vec![vec![
             term("t", Op::GtEq, vec![3]),
             term("t", Op::Lt, vec![5]),
             term("s", Op::Eq, vec![1]),
         ]]);
-        assert_eq!(
-            show(&predicate(&window, r#"{"strategy": "backward"}"#)),
-            ["tLt[5]&sEq[1]"]
-        );
-        assert_eq!(
-            show(&predicate(&window, r#"{"strategy": "forward"}"#)),
-            ["tGtEq[3]&sEq[1]"]
-        );
-        assert_eq!(
-            show(&predicate(&window, r#"{"strategy": "nearest"}"#)),
-            ["sEq[1]"]
-        );
+        assert_eq!(show(&predicate(&window, r#"{"strategy": "backward"}"#)), ["tLt[5]&sEq[1]"]);
+        assert_eq!(show(&predicate(&window, r#"{"strategy": "forward"}"#)), ["tGtEq[3]&sEq[1]"]);
+        assert_eq!(show(&predicate(&window, r#"{"strategy": "nearest"}"#)), ["sEq[1]"]);
         let points = Dnf(vec![
             vec![term("t", Op::In, vec![2, 9]), term("t", Op::NotEq, vec![4])],
             vec![term("t", Op::Eq, vec![7])],
@@ -845,45 +680,23 @@ mod tests {
             ["tLtEq[2]", "tLtEq[9]", "tLtEq[7]"]
         );
         // A clause left without terms matches everything; one with an empty In nothing.
-        let open = Dnf(vec![
-            vec![term("t", Op::Gt, vec![3])],
-            vec![term("s", Op::Eq, vec![1])],
-        ]);
+        let open = Dnf(vec![vec![term("t", Op::Gt, vec![3])], vec![term("s", Op::Eq, vec![1])]]);
         assert!(predicate(&open, r#"{"strategy": "backward"}"#).is_empty());
-        let empty = Dnf(vec![
-            vec![term("t", Op::In, vec![])],
-            vec![term("s", Op::Eq, vec![1])],
-        ]);
-        assert_eq!(
-            show(&predicate(&empty, r#"{"strategy": "forward"}"#)),
-            ["sEq[1]"]
-        );
+        let empty = Dnf(vec![vec![term("t", Op::In, vec![])], vec![term("s", Op::Eq, vec![1])]]);
+        assert_eq!(show(&predicate(&empty, r#"{"strategy": "forward"}"#)), ["sEq[1]"]);
         // A tolerance bounds the side a match can cross.
         let backward = r#"{"strategy": "backward", "tolerance": 2}"#;
-        assert_eq!(
-            show(&predicate(&window, backward)),
-            ["tGtEq[1]&tLt[5]&sEq[1]"]
-        );
+        assert_eq!(show(&predicate(&window, backward)), ["tGtEq[1]&tLt[5]&sEq[1]"]);
         assert_eq!(
             show(&predicate(&points, backward)),
-            [
-                "tGtEq[0]&tLtEq[2]",
-                "tGtEq[7]&tLtEq[9]",
-                "tGtEq[5]&tLtEq[7]"
-            ]
+            ["tGtEq[0]&tLtEq[2]", "tGtEq[7]&tLtEq[9]", "tGtEq[5]&tLtEq[7]"]
         );
         assert_eq!(
-            show(&predicate(
-                &window,
-                r#"{"strategy": "nearest", "tolerance": 2}"#
-            )),
+            show(&predicate(&window, r#"{"strategy": "nearest", "tolerance": 2}"#)),
             ["tGtEq[1]&tLtEq[7]&sEq[1]"]
         );
         let overflow = Dnf(vec![vec![term("t", Op::Eq, vec![i64::MIN])]]);
-        assert_eq!(
-            show(&predicate(&overflow, backward)),
-            [format!("tLtEq[{}]", i64::MIN)]
-        );
+        assert_eq!(show(&predicate(&overflow, backward)), [format!("tLtEq[{}]", i64::MIN)]);
         let long = Dnf(vec![vec![term("t", Op::In, (0..17).collect())]]);
         assert!(predicate(&long, r#"{"strategy": "backward"}"#).is_empty());
     }

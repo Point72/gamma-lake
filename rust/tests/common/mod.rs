@@ -17,11 +17,7 @@ pub fn open_delta(base: &str, options: LakeOptions) -> gamma_lake::Result<Lake> 
     gamma_lake::open(delta_store(base)?, options)
 }
 
-pub fn create_delta(
-    base: &str,
-    schema: SchemaRef,
-    options: LakeOptions,
-) -> gamma_lake::Result<Lake> {
+pub fn create_delta(base: &str, schema: SchemaRef, options: LakeOptions) -> gamma_lake::Result<Lake> {
     gamma_lake::create(delta_store(base)?, schema, options)
 }
 
@@ -41,18 +37,14 @@ pub fn frame(rows: &[(i64, &str)], features: &[(&str, f64)]) -> RecordBatch {
     ];
     for (name, scale) in features {
         fields.push(Arc::new(Field::new(*name, DataType::Float64, true)));
-        columns.push(Arc::new(Float64Array::from_iter_values(
-            rows.iter().map(|r| r.0 as f64 * scale),
-        )));
+        columns.push(Arc::new(Float64Array::from_iter_values(rows.iter().map(|r| r.0 as f64 * scale))));
     }
     RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap()
 }
 
 /// Every `(ts, sym)` pair.
 pub fn keys(ts: impl IntoIterator<Item = i64>, syms: &[&'static str]) -> Vec<(i64, &'static str)> {
-    ts.into_iter()
-        .flat_map(|t| syms.iter().map(move |s| (t, *s)))
-        .collect()
+    ts.into_iter().flat_map(|t| syms.iter().map(move |s| (t, *s))).collect()
 }
 
 pub fn add(lake: &Lake, batch: RecordBatch, overlap_mode: OverlapMode) {
@@ -71,10 +63,7 @@ pub fn collect(stream: BatchStream) -> RecordBatch {
 /// in between, in microseconds.
 pub fn tick() -> i64 {
     std::thread::sleep(std::time::Duration::from_millis(30));
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_micros() as i64;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros() as i64;
     std::thread::sleep(std::time::Duration::from_millis(30));
     now
 }

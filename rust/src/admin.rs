@@ -4,8 +4,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, PoisonError};
 
 use arrow::array::{
-    Array, ArrayRef, AsArray, Int64Array, ListBuilder, RecordBatch, StringArray, StringBuilder,
-    TimestampMicrosecondArray, UInt32Array,
+    Array, ArrayRef, AsArray, Int64Array, ListBuilder, RecordBatch, StringArray, StringBuilder, TimestampMicrosecondArray, UInt32Array,
 };
 use arrow::compute::{cast, concat, concat_batches, take_record_batch, unary};
 use arrow::datatypes::{DataType, Field, Int64Type, Schema, SchemaRef};
@@ -20,10 +19,7 @@ use crate::predicate::{Dnf, Op, Term};
 use crate::runtime::block_on;
 use crate::sort::in_key_order;
 use crate::store::{now_micros, StoredTable};
-use crate::write::{
-    assemble, cast_into, commit, coverage_values, new_table_addr, Action, Commits, SignalType,
-    RUNTIME_COMPUTED,
-};
+use crate::write::{assemble, cast_into, commit, coverage_values, new_table_addr, Action, Commits, SignalType, RUNTIME_COMPUTED};
 
 const COMMENT: &str = "comment";
 const TAGS: &str = "tags";
@@ -57,11 +53,7 @@ fn annotations_schema() -> SchemaRef {
 }
 
 fn tags_field() -> Field {
-    Field::new(
-        TAGS,
-        DataType::List(Arc::new(Field::new_list_field(DataType::Utf8, true))),
-        false,
-    )
+    Field::new(TAGS, DataType::List(Arc::new(Field::new_list_field(DataType::Utf8, true))), false)
 }
 
 /// Whether `row` describes a feature stored in a table: not runtime-computed, with an address.
@@ -74,22 +66,10 @@ fn stored(row: &FeatureRow) -> Option<&str> {
 }
 
 /// The latest row of each of `features`, without repeats, given the [`latest`] rows `best`.
-fn latest_rows<'a>(
-    rows: &'a [FeatureRow],
-    best: &HashMap<String, usize>,
-    features: &[&str],
-) -> Result<Vec<&'a FeatureRow>> {
+fn latest_rows<'a>(rows: &'a [FeatureRow], best: &HashMap<String, usize>, features: &[&str]) -> Result<Vec<&'a FeatureRow>> {
     let mut seen = HashSet::new();
-    let names: Vec<&str> = features
-        .iter()
-        .copied()
-        .filter(|n| seen.insert(*n))
-        .collect();
-    let missing: Vec<String> = names
-        .iter()
-        .filter(|n| !best.contains_key(**n))
-        .map(|n| n.to_string())
-        .collect();
+    let names: Vec<&str> = features.iter().copied().filter(|n| seen.insert(*n)).collect();
+    let missing: Vec<String> = names.iter().filter(|n| !best.contains_key(**n)).map(|n| n.to_string()).collect();
     if !missing.is_empty() {
         return Err(Error::MissingFeatures(missing));
     }
@@ -110,16 +90,8 @@ impl Lake {
 
     /// [`Lake::annotate`] with the write lock held, after `committed` tables were written,
     /// counting its commits in `commits`.
-    pub(crate) async fn annotate_locked(
-        &self,
-        annotations: &[Annotation],
-        mut committed: Vec<String>,
-        commits: &Commits,
-    ) -> Result<()> {
-        let annotations: Vec<&Annotation> = annotations
-            .iter()
-            .filter(|a| a.comment.is_some() || a.tags.is_some())
-            .collect();
+    pub(crate) async fn annotate_locked(&self, annotations: &[Annotation], mut committed: Vec<String>, commits: &Commits) -> Result<()> {
+        let annotations: Vec<&Annotation> = annotations.iter().filter(|a| a.comment.is_some() || a.tags.is_some()).collect();
         if annotations.is_empty() {
             return Ok(());
         }
@@ -134,10 +106,7 @@ impl Lake {
                 let name = &a.feature_name;
                 let addr = match &a.table_addr {
                     Some(addr) => {
-                        if !rows
-                            .iter()
-                            .any(|r| &r.name == name && r.table_addr.as_ref() == Some(addr))
-                        {
+                        if !rows.iter().any(|r| &r.name == name && r.table_addr.as_ref() == Some(addr)) {
                             missing.push(format!("{name} in table {addr}"));
                             continue;
                         }
@@ -182,19 +151,11 @@ impl Lake {
                 return Err(Error::MissingFeatures(missing));
             }
             let opens: Vec<_> = tables.iter().map(|(addr, _)| self.table(addr)).collect();
-            let opened: Vec<_> = futures::stream::iter(opens)
-                .buffered(16)
-                .try_collect()
-                .await?;
+            let opened: Vec<_> = futures::stream::iter(opens).buffered(16).try_collect().await?;
             for ((addr, columns), table) in tables.iter().zip(&opened) {
                 let schema = table.schema();
-                if let Some((column, _)) = columns
-                    .iter()
-                    .find(|(c, _)| schema.field_with_name(c).is_err())
-                {
-                    return Err(Error::InvalidArgument(format!(
-                        "table {addr} has no column {column:?}"
-                    )));
+                if let Some((column, _)) = columns.iter().find(|(c, _)| schema.field_with_name(c).is_err()) {
+                    return Err(Error::InvalidArgument(format!("table {addr} has no column {column:?}")));
                 }
             }
             Ok(tables.into_iter().zip(opened))
@@ -261,14 +222,8 @@ impl Lake {
             .filter(|addr| seen.insert(*addr))
             .collect();
         let opens: Vec<_> = addrs.iter().map(|addr| self.table(addr)).collect();
-        let tables: Vec<_> = futures::stream::iter(opens)
-            .buffered(16)
-            .try_collect()
-            .await?;
-        let schemas: HashMap<&str, SchemaRef> = addrs
-            .into_iter()
-            .zip(tables.iter().map(|t| t.schema()))
-            .collect();
+        let tables: Vec<_> = futures::stream::iter(opens).buffered(16).try_collect().await?;
+        let schemas: HashMap<&str, SchemaRef> = addrs.into_iter().zip(tables.iter().map(|t| t.schema())).collect();
         let mut comments = StringBuilder::new();
         let mut tags = ListBuilder::new(StringBuilder::new());
         for &feature in features {
@@ -277,19 +232,12 @@ impl Lake {
                 tags.append(true);
                 continue;
             };
-            let metadata = schemas[addr]
-                .field_with_name(name)
-                .map(|f| f.metadata())
-                .ok();
+            let metadata = schemas[addr].field_with_name(name).map(|f| f.metadata()).ok();
             let get = |key: &str| metadata.and_then(|m| m.get(key));
             comments.append_option(get(COMMENT));
             if let Some(json) = get(TAGS) {
-                let values: Vec<String> = serde_json::from_str(json).map_err(|e| {
-                    integrity(
-                        addr,
-                        format!("tags of column {name:?} are not a JSON list of strings: {e}"),
-                    )
-                })?;
+                let values: Vec<String> = serde_json::from_str(json)
+                    .map_err(|e| integrity(addr, format!("tags of column {name:?} are not a JSON list of strings: {e}")))?;
                 for v in values {
                     tags.values().append_value(v);
                 }
@@ -314,24 +262,15 @@ impl Lake {
             } else {
                 latest_rows(&rows, &best, features)?
             };
-            let pairs: Vec<_> = chosen
-                .iter()
-                .map(|r| stored(r).map(|addr| (r.name.as_str(), addr)))
-                .collect();
+            let pairs: Vec<_> = chosen.iter().map(|r| stored(r).map(|addr| (r.name.as_str(), addr))).collect();
             let [comments, tags] = self.annotation_columns(&pairs).await?;
-            let metadata = take_record_batch(
-                &fm,
-                &UInt32Array::from_iter_values(chosen.iter().map(|r| r.row as u32)),
-            )?;
+            let metadata = take_record_batch(&fm, &UInt32Array::from_iter_values(chosen.iter().map(|r| r.row as u32)))?;
             let mut fields = metadata.schema().fields().to_vec();
             fields.push(Arc::new(Field::new(COMMENT, DataType::Utf8, true)));
             fields.push(Arc::new(tags_field()));
             let mut columns = metadata.columns().to_vec();
             columns.extend([comments, tags]);
-            Ok(RecordBatch::try_new(
-                Arc::new(Schema::new(fields)),
-                columns,
-            )?)
+            Ok(RecordBatch::try_new(Arc::new(Schema::new(fields)), columns)?)
         })?
     }
 
@@ -361,9 +300,7 @@ impl Lake {
             ] {
                 committed = restore(addr.clone(), committed).await?;
             }
-            let read = async {
-                feature_rows(&self.read_batch(&self.options.feature_metadata_path).await?)
-            };
+            let read = async { feature_rows(&self.read_batch(&self.options.feature_metadata_path).await?) };
             let rows = match read.await {
                 Ok(rows) => rows,
                 Err(e) => return Err(after("reading feature metadata".into(), committed, e)),
@@ -402,9 +339,7 @@ impl Lake {
                 let sort = async {
                     let table = self.table(addr).await?;
                     let keys = &self.sort_keys;
-                    let scan = table
-                        .scan_ordered(Some(keys), &Dnf::default(), self.options.batch_size, keys)
-                        .await?;
+                    let scan = table.scan_ordered(Some(keys), &Dnf::default(), self.options.batch_size, keys).await?;
                     if in_key_order(scan, keys.len()).await? {
                         return Ok(false);
                     }
@@ -470,17 +405,11 @@ impl Lake {
             let tm_batch = assemble(
                 &tm.schema(),
                 HashMap::from([
-                    (
-                        "table_addr",
-                        Arc::new(StringArray::from(vec![addr.as_str()])) as ArrayRef,
-                    ),
+                    ("table_addr", Arc::new(StringArray::from(vec![addr.as_str()])) as ArrayRef),
                     ("last_updated", plan.coverage.clone()),
                     (
                         "update_timestamp",
-                        Arc::new(
-                            TimestampMicrosecondArray::from(vec![now_micros()])
-                                .with_timezone("UTC"),
-                        ),
+                        Arc::new(TimestampMicrosecondArray::from(vec![now_micros()]).with_timezone("UTC")),
                     ),
                 ]),
                 1,
@@ -504,18 +433,12 @@ impl Lake {
             columns.insert("version", Arc::new(versions));
             columns.insert(
                 "table_addr",
-                Arc::new(StringArray::from_iter_values(std::iter::repeat_n(
-                    addr.as_str(),
-                    n,
-                ))),
+                Arc::new(StringArray::from_iter_values(std::iter::repeat_n(addr.as_str(), n))),
             );
             let fm_batch = assemble(&fm_schema, columns, n, &self.options.feature_metadata_path)?;
             commit(
                 self,
-                vec![Action::Create {
-                    addr: addr.clone(),
-                    batch,
-                }],
+                vec![Action::Create { addr: addr.clone(), batch }],
                 None,
                 vec![
                     Action::Append {
@@ -536,11 +459,7 @@ impl Lake {
         match committed {
             Ok(_) => Ok(Some(addr)),
             // Only the new table was written, and nothing refers to it.
-            Err(Error::Write {
-                committed, source, ..
-            }) if committed == [addr.as_str()] && matches!(*source, Error::Conflict { .. }) => {
-                Err(*source)
-            }
+            Err(Error::Write { committed, source, .. }) if committed == [addr.as_str()] && matches!(*source, Error::Conflict { .. }) => Err(*source),
             Err(e) => Err(e),
         }
     }
@@ -557,12 +476,7 @@ impl Lake {
         let chosen = latest_rows(&rows, &latest(&rows), features)?;
         let bad: Vec<(&str, &str)> = chosen
             .iter()
-            .map(|r| {
-                (
-                    r.name.as_str(),
-                    r.signal_type.as_deref().unwrap_or_default(),
-                )
-            })
+            .map(|r| (r.name.as_str(), r.signal_type.as_deref().unwrap_or_default()))
             .filter(|(_, t)| !SignalType::parse(t).is_some_and(|t| t.dense()))
             .collect();
         if !bad.is_empty() {
@@ -596,49 +510,33 @@ impl Lake {
             );
         }
         let converter = RowConverter::new(vec![SortField::new(values[0].data_type().clone())])?;
-        let encoded = converter.convert_columns(&[concat(
-            &values.iter().map(|v| v.as_ref()).collect::<Vec<_>>(),
-        )?])?;
-        let newest = (0..encoded.num_rows())
-            .max_by(|&a, &b| encoded.row(a).cmp(&encoded.row(b)))
-            .unwrap();
+        let encoded = converter.convert_columns(&[concat(&values.iter().map(|v| v.as_ref()).collect::<Vec<_>>())?])?;
+        let newest = (0..encoded.num_rows()).max_by(|&a, &b| encoded.row(a).cmp(&encoded.row(b))).unwrap();
         let coverage = values[newest].clone();
 
         let opens: Vec<_> = addrs.iter().map(|addr| self.table(addr)).collect();
         let (index, tables) = futures::try_join!(
             self.table(&self.options.index_path),
-            futures::stream::iter(opens)
-                .buffered(16)
-                .try_collect::<Vec<_>>(),
+            futures::stream::iter(opens).buffered(16).try_collect::<Vec<_>>(),
         )?;
         let index = index.schema();
         let mut fields: Vec<Field> = self
             .sort_keys
             .iter()
-            .map(|k| {
-                index
-                    .field_with_name(k)
-                    .map(|f| Field::new(k, f.data_type().clone(), true))
-            })
+            .map(|k| index.field_with_name(k).map(|f| Field::new(k, f.data_type().clone(), true)))
             .collect::<std::result::Result<_, _>>()
             .map_err(|e| integrity(&self.options.index_path, e.to_string()))?;
-        let schemas: HashMap<&str, SchemaRef> = addrs
-            .into_iter()
-            .zip(tables.iter().map(|t| t.schema()))
-            .collect();
+        let schemas: HashMap<&str, SchemaRef> = addrs.into_iter().zip(tables.iter().map(|t| t.schema())).collect();
         for r in &chosen {
             let addr = r.table_addr.as_deref().unwrap();
-            let field = schemas[addr]
-                .field_with_name(&r.name)
-                .map_err(|e| integrity(addr, e.to_string()))?;
+            let field = schemas[addr].field_with_name(&r.name).map_err(|e| integrity(addr, e.to_string()))?;
             let metadata: HashMap<String, String> = field
                 .metadata()
                 .iter()
                 .filter(|(k, _)| *k == COMMENT || *k == TAGS)
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
-            fields
-                .push(Field::new(&r.name, field.data_type().clone(), true).with_metadata(metadata));
+            fields.push(Field::new(&r.name, field.data_type().clone(), true).with_metadata(metadata));
         }
         let selected = chosen
             .iter()
@@ -649,10 +547,7 @@ impl Lake {
                 feature_params: r.feature_params.clone(),
             })
             .collect();
-        let base = take_record_batch(
-            &fm,
-            &UInt32Array::from_iter_values(chosen.iter().map(|r| r.row as u32)),
-        )?;
+        let base = take_record_batch(&fm, &UInt32Array::from_iter_values(chosen.iter().map(|r| r.row as u32)))?;
         Ok(Some(Consolidation {
             selected,
             coverage,

@@ -85,24 +85,13 @@ pub trait StoredTable: Send + Sync {
     /// types of [`StoredTable::schema`] projected to `columns`. The scan must apply `dnf`
     /// exactly and may return matching rows in any order, in batches of at most `batch_size`
     /// rows; `batch_size` is positive.
-    async fn scan(
-        &self,
-        columns: Option<&[String]>,
-        dnf: &Dnf,
-        batch_size: usize,
-    ) -> Result<TableScan>;
+    async fn scan(&self, columns: Option<&[String]>, dnf: &Dnf, batch_size: usize) -> Result<TableScan>;
 
     /// Scans as [`StoredTable::scan`] does, returning rows in ascending order of the `order`
     /// columns, nulls first, where the store can do so without sorting them, for example by
     /// reading its files in the order of their statistics. The order is not guaranteed: a lake
     /// checks it and sorts rows that are out of order. This default is [`StoredTable::scan`].
-    async fn scan_ordered(
-        &self,
-        columns: Option<&[String]>,
-        dnf: &Dnf,
-        batch_size: usize,
-        order: &[String],
-    ) -> Result<TableScan> {
+    async fn scan_ordered(&self, columns: Option<&[String]>, dnf: &Dnf, batch_size: usize, order: &[String]) -> Result<TableScan> {
         let _ = order;
         self.scan(columns, dnf, batch_size).await
     }
@@ -112,11 +101,7 @@ pub trait StoredTable: Send + Sync {
     /// With a `budget`, sorting them uses about that many bytes of memory, spilling beyond it.
     /// Returns whether the store rewrote them. This default rewrites nothing, for stores whose
     /// scans gain nothing from it.
-    async fn rewrite_ordered(
-        self: Box<Self>,
-        order: &[String],
-        budget: Option<usize>,
-    ) -> Result<bool> {
+    async fn rewrite_ordered(self: Box<Self>, order: &[String], budget: Option<usize>) -> Result<bool> {
         let _ = (order, budget);
         Ok(false)
     }
@@ -132,28 +117,16 @@ pub trait StoredTable: Send + Sync {
     /// `source` and keep the rest; unmatched source rows are inserted, with nulls in columns
     /// `source` lacks. `source` holds `keys`, `update` and possibly other table columns, with
     /// at most one row per key.
-    async fn merge(
-        self: Box<Self>,
-        source: RecordBatch,
-        keys: &[String],
-        update: &[String],
-    ) -> Result<()>;
+    async fn merge(self: Box<Self>, source: RecordBatch, keys: &[String], update: &[String]) -> Result<()>;
 
     /// Sets `metadata` keys on column `column`, keeping its other keys and the other
     /// columns, and returns the table at the new version.
-    async fn set_column_metadata(
-        self: Box<Self>,
-        column: &str,
-        metadata: HashMap<String, String>,
-    ) -> Result<Box<dyn StoredTable>>;
+    async fn set_column_metadata(self: Box<Self>, column: &str, metadata: HashMap<String, String>) -> Result<Box<dyn StoredTable>>;
 
     /// Sets the `metadata` keys of each `(column, metadata)` of `updates` as
     /// [`StoredTable::set_column_metadata`] does. Stores that can should do it in one commit;
     /// this default commits once per column.
-    async fn set_columns_metadata(
-        self: Box<Self>,
-        updates: Vec<(String, HashMap<String, String>)>,
-    ) -> Result<()> {
+    async fn set_columns_metadata(self: Box<Self>, updates: Vec<(String, HashMap<String, String>)>) -> Result<()> {
         let mut updates = updates.into_iter();
         let Some((column, metadata)) = updates.next() else {
             return Ok(());
@@ -225,12 +198,7 @@ pub fn entangled(table: &str, version: u64) -> Error {
 /// The newest of versions `earliest..=latest` committed at or before `at`, given each
 /// version's commit time. Commit times must not decrease with the version; equal times are
 /// allowed.
-pub async fn version_at<F, Fut>(
-    earliest: u64,
-    latest: u64,
-    at: i64,
-    committed: F,
-) -> Result<Option<u64>>
+pub async fn version_at<F, Fut>(earliest: u64, latest: u64, at: i64, committed: F) -> Result<Option<u64>>
 where
     F: Fn(u64) -> Fut,
     Fut: std::future::Future<Output = Result<i64>>,
@@ -260,11 +228,7 @@ pub fn before_first_commit(table: &str, at: i64) -> Error {
 /// Checks that `name` is a plain relative path and returns its segments. Names containing
 /// `%` are rejected.
 pub fn segments(name: &str) -> Result<Vec<&str>> {
-    let invalid = || {
-        Error::InvalidArgument(format!(
-            "table address {name:?} must be a relative path inside the lake"
-        ))
-    };
+    let invalid = || Error::InvalidArgument(format!("table address {name:?} must be a relative path inside the lake"));
     let plain = Path::new(name)
         .components()
         .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
@@ -277,10 +241,7 @@ pub fn segments(name: &str) -> Result<Vec<&str>> {
             "table address {name:?} contains '%', which is not supported"
         )));
     }
-    let parts: Vec<&str> = name
-        .split('/')
-        .filter(|p| !p.is_empty() && *p != ".")
-        .collect();
+    let parts: Vec<&str> = name.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
     if parts.is_empty() {
         return Err(invalid());
     }
@@ -296,9 +257,7 @@ pub struct MemoryStore {
 
 impl fmt::Debug for MemoryStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MemoryStore")
-            .field("location", &self.location)
-            .finish_non_exhaustive()
+        f.debug_struct("MemoryStore").field("location", &self.location).finish_non_exhaustive()
     }
 }
 
@@ -336,9 +295,7 @@ impl MemoryStore {
             .ok_or_else(|| Error::InvalidArgument(format!("table {name:?} was removed")))?
             .clone();
         if !Arc::ptr_eq(&latest, base) {
-            return Err(Error::Conflict {
-                table: name.to_string(),
-            });
+            return Err(Error::Conflict { table: name.to_string() });
         }
         let (schema, batches) = f(&latest)?;
         let version = Arc::new(MemoryVersion {
@@ -383,17 +340,13 @@ impl MemoryVersion {
 /// Checks that `wider` is `schema` followed by new nullable columns, as
 /// [`StoredTable::append_merging`] requires of its batch.
 pub fn extends(schema: &SchemaRef, wider: &SchemaRef, table: &str) -> Result<()> {
-    let (old, new) = wider
-        .fields()
-        .split_at(schema.fields().len().min(wider.fields().len()));
+    let (old, new) = wider.fields().split_at(schema.fields().len().min(wider.fields().len()));
     let prefix = old.len() == schema.fields().len()
         && old
             .iter()
             .zip(schema.fields())
             .all(|(a, b)| a.name() == b.name() && a.data_type().equals_datatype(b.data_type()));
-    let fresh = new
-        .iter()
-        .all(|f| f.is_nullable() && schema.field_with_name(f.name()).is_err());
+    let fresh = new.iter().all(|f| f.is_nullable() && schema.field_with_name(f.name()).is_err());
     if !prefix || !fresh {
         return Err(Error::InvalidArgument(format!(
             "batch schema {wider:?} does not extend table {table} {schema:?} with new nullable \
@@ -418,10 +371,7 @@ fn conform(schema: &SchemaRef, batch: RecordBatch, table: &str) -> Result<Record
             schema
         )));
     }
-    Ok(RecordBatch::try_new(
-        schema.clone(),
-        batch.columns().to_vec(),
-    )?)
+    Ok(RecordBatch::try_new(schema.clone(), batch.columns().to_vec())?)
 }
 
 #[async_trait]
@@ -446,9 +396,7 @@ impl TableStore for MemoryStore {
         segments(name)?;
         let mut tables = self.tables();
         if tables.contains_key(name) {
-            return Err(Error::InvalidArgument(format!(
-                "table {name:?} already exists"
-            )));
+            return Err(Error::InvalidArgument(format!("table {name:?} already exists")));
         }
         let schema = batch.schema();
         tables.insert(
@@ -476,44 +424,27 @@ struct MemoryStored {
 impl MemoryStored {
     /// Merges the metadata of each `(column, metadata)` of `updates` into the column's, in one
     /// commit.
-    fn commit_metadata(
-        &self,
-        updates: Vec<(String, HashMap<String, String>)>,
-    ) -> Result<Arc<MemoryVersion>> {
+    fn commit_metadata(&self, updates: Vec<(String, HashMap<String, String>)>) -> Result<Arc<MemoryVersion>> {
         let name = &self.name;
-        self.store
-            .commit(name, &self.version, self.tag.as_deref(), |latest| {
-                if let Some((column, _)) = updates
-                    .iter()
-                    .find(|(c, _)| latest.schema.field_with_name(c).is_err())
-                {
-                    return Err(Error::InvalidArgument(format!(
-                        "table {name} has no column {column:?}"
-                    )));
+        self.store.commit(name, &self.version, self.tag.as_deref(), |latest| {
+            if let Some((column, _)) = updates.iter().find(|(c, _)| latest.schema.field_with_name(c).is_err()) {
+                return Err(Error::InvalidArgument(format!("table {name} has no column {column:?}")));
+            }
+            let mut fields: Vec<Field> = latest.schema.fields().iter().map(|f| f.as_ref().clone()).collect();
+            for (column, metadata) in updates {
+                if let Some(f) = fields.iter_mut().find(|f| *f.name() == column) {
+                    f.metadata_mut().extend(metadata);
                 }
-                let mut fields: Vec<Field> = latest
-                    .schema
-                    .fields()
-                    .iter()
-                    .map(|f| f.as_ref().clone())
-                    .collect();
-                for (column, metadata) in updates {
-                    if let Some(f) = fields.iter_mut().find(|f| *f.name() == column) {
-                        f.metadata_mut().extend(metadata);
-                    }
-                }
-                // Keep the table-level metadata; rebuild every batch onto the new schema.
-                let schema = Arc::new(Schema::new_with_metadata(
-                    fields,
-                    latest.schema.metadata().clone(),
-                ));
-                let batches = latest
-                    .batches
-                    .iter()
-                    .map(|b| conform(&schema, b.clone(), name))
-                    .collect::<Result<Vec<_>>>()?;
-                Ok((schema, batches))
-            })
+            }
+            // Keep the table-level metadata; rebuild every batch onto the new schema.
+            let schema = Arc::new(Schema::new_with_metadata(fields, latest.schema.metadata().clone()));
+            let batches = latest
+                .batches
+                .iter()
+                .map(|b| conform(&schema, b.clone(), name))
+                .collect::<Result<Vec<_>>>()?;
+            Ok((schema, batches))
+        })
     }
 }
 
@@ -523,12 +454,7 @@ impl StoredTable for MemoryStored {
         self.version.schema.clone()
     }
 
-    async fn scan(
-        &self,
-        columns: Option<&[String]>,
-        dnf: &Dnf,
-        batch_size: usize,
-    ) -> Result<TableScan> {
+    async fn scan(&self, columns: Option<&[String]>, dnf: &Dnf, batch_size: usize) -> Result<TableScan> {
         if batch_size == 0 {
             return Err(Error::InvalidArgument("batch_size must be positive".into()));
         }
@@ -554,9 +480,11 @@ impl StoredTable for MemoryStored {
             None => (0..self.version.schema.fields().len()).collect(),
         };
         let output_schema = Arc::new(self.version.schema.project(&positions)?);
-        let batches = self.version.batches.iter().try_fold(
-            Vec::new(),
-            |mut output, batch| -> Result<Vec<RecordBatch>> {
+        let batches = self
+            .version
+            .batches
+            .iter()
+            .try_fold(Vec::new(), |mut output, batch| -> Result<Vec<RecordBatch>> {
                 let columns = batch
                     .columns()
                     .iter()
@@ -568,17 +496,14 @@ impl StoredTable for MemoryStored {
                 let columns = positions
                     .iter()
                     .zip(output_schema.fields())
-                    .map(|(&position, field)| {
-                        cast(batch.column(position), field.data_type()).map_err(Error::from)
-                    })
+                    .map(|(&position, field)| cast(batch.column(position), field.data_type()).map_err(Error::from))
                     .collect::<Result<Vec<_>>>()?;
                 let batch = RecordBatch::try_new(output_schema.clone(), columns)?;
                 for offset in (0..batch.num_rows()).step_by(batch_size) {
                     output.push(batch.slice(offset, batch_size.min(batch.num_rows() - offset)));
                 }
                 Ok(output)
-            },
-        )?;
+            })?;
         Ok(TableScan {
             schema: output_schema,
             stream: Box::pin(futures::stream::iter(batches.into_iter().map(Ok))),
@@ -587,59 +512,39 @@ impl StoredTable for MemoryStored {
 
     async fn append(self: Box<Self>, batch: RecordBatch) -> Result<()> {
         let batch = conform(&self.version.schema, batch, &self.name)?;
-        self.store
-            .commit(&self.name, &self.version, self.tag.as_deref(), |latest| {
-                let mut batches = latest.batches.clone();
-                batches.push(batch);
-                Ok((latest.schema.clone(), batches))
-            })?;
+        self.store.commit(&self.name, &self.version, self.tag.as_deref(), |latest| {
+            let mut batches = latest.batches.clone();
+            batches.push(batch);
+            Ok((latest.schema.clone(), batches))
+        })?;
         Ok(())
     }
 
     async fn append_merging(self: Box<Self>, batch: RecordBatch) -> Result<()> {
         extends(&self.version.schema, batch.schema_ref(), &self.name)?;
-        self.store
-            .commit(&self.name, &self.version, self.tag.as_deref(), |latest| {
-                let schema = batch.schema();
-                let mut batches = latest
-                    .batches
-                    .iter()
-                    .map(|old| fit(&schema, old))
-                    .collect::<Result<Vec<_>>>()?;
-                batches.push(batch);
-                Ok((schema, batches))
-            })?;
+        self.store.commit(&self.name, &self.version, self.tag.as_deref(), |latest| {
+            let schema = batch.schema();
+            let mut batches = latest.batches.iter().map(|old| fit(&schema, old)).collect::<Result<Vec<_>>>()?;
+            batches.push(batch);
+            Ok((schema, batches))
+        })?;
         Ok(())
     }
 
-    async fn merge(
-        self: Box<Self>,
-        source: RecordBatch,
-        keys: &[String],
-        update: &[String],
-    ) -> Result<()> {
-        self.store
-            .commit(&self.name, &self.version, self.tag.as_deref(), |latest| {
-                let batches =
-                    merge_batches(&latest.schema, &latest.batches, &source, keys, update)?;
-                Ok((latest.schema.clone(), batches))
-            })?;
+    async fn merge(self: Box<Self>, source: RecordBatch, keys: &[String], update: &[String]) -> Result<()> {
+        self.store.commit(&self.name, &self.version, self.tag.as_deref(), |latest| {
+            let batches = merge_batches(&latest.schema, &latest.batches, &source, keys, update)?;
+            Ok((latest.schema.clone(), batches))
+        })?;
         Ok(())
     }
 
-    async fn set_column_metadata(
-        self: Box<Self>,
-        column: &str,
-        metadata: HashMap<String, String>,
-    ) -> Result<Box<dyn StoredTable>> {
+    async fn set_column_metadata(self: Box<Self>, column: &str, metadata: HashMap<String, String>) -> Result<Box<dyn StoredTable>> {
         let version = self.commit_metadata(vec![(column.to_string(), metadata)])?;
         Ok(Box::new(MemoryStored { version, ..*self }))
     }
 
-    async fn set_columns_metadata(
-        self: Box<Self>,
-        updates: Vec<(String, HashMap<String, String>)>,
-    ) -> Result<()> {
+    async fn set_columns_metadata(self: Box<Self>, updates: Vec<(String, HashMap<String, String>)>) -> Result<()> {
         if !updates.is_empty() {
             self.commit_metadata(updates)?;
         }
@@ -653,10 +558,9 @@ impl StoredTable for MemoryStored {
         if Arc::ptr_eq(&target, &self.version) {
             return Ok(false);
         }
-        self.store
-            .commit(&self.name, &self.version, self.tag.as_deref(), |_| {
-                Ok((target.schema.clone(), target.batches.clone()))
-            })?;
+        self.store.commit(&self.name, &self.version, self.tag.as_deref(), |_| {
+            Ok((target.schema.clone(), target.batches.clone()))
+        })?;
         Ok(true)
     }
 
@@ -696,9 +600,8 @@ impl MemoryStored {
         let base = versions[0].1;
         if versions.iter().all(|(v, _)| ours(v)) {
             if commit {
-                self.store.commit(&self.name, &self.version, None, |_| {
-                    Ok((base.schema.clone(), base.batches.clone()))
-                })?;
+                self.store
+                    .commit(&self.name, &self.version, None, |_| Ok((base.schema.clone(), base.batches.clone())))?;
             }
             return Ok(true);
         }
@@ -750,27 +653,12 @@ impl MemoryStored {
         if !commit {
             return Ok(true);
         }
-        let schema = if reschemed {
-            base.schema.clone()
-        } else {
-            self.version.schema.clone()
-        };
+        let schema = if reschemed { base.schema.clone() } else { self.version.schema.clone() };
         let latest = ids(&self.version);
-        let kept = self
-            .version
-            .batches
-            .iter()
-            .filter(|b| !added.contains(&id(b)));
-        let restored = removed
-            .iter()
-            .filter(|(k, _)| !latest.contains(k))
-            .map(|(_, b)| b);
-        let batches = kept
-            .chain(restored)
-            .map(|b| fit(&schema, b))
-            .collect::<Result<Vec<_>>>()?;
-        self.store
-            .commit(&self.name, &self.version, None, |_| Ok((schema, batches)))?;
+        let kept = self.version.batches.iter().filter(|b| !added.contains(&id(b)));
+        let restored = removed.iter().filter(|(k, _)| !latest.contains(k)).map(|(_, b)| b);
+        let batches = kept.chain(restored).map(|b| fit(&schema, b)).collect::<Result<Vec<_>>>()?;
+        self.store.commit(&self.name, &self.version, None, |_| Ok((schema, batches)))?;
         Ok(true)
     }
 }
@@ -789,30 +677,21 @@ fn fit(schema: &SchemaRef, batch: &RecordBatch) -> Result<RecordBatch> {
 }
 
 /// The rows of `batches` with `source` merged in as [`StoredTable::merge`] describes.
-fn merge_batches(
-    schema: &SchemaRef,
-    batches: &[RecordBatch],
-    source: &RecordBatch,
-    keys: &[String],
-    update: &[String],
-) -> Result<Vec<RecordBatch>> {
+fn merge_batches(schema: &SchemaRef, batches: &[RecordBatch], source: &RecordBatch, keys: &[String], update: &[String]) -> Result<Vec<RecordBatch>> {
     let target = concat_batches(schema, batches)?;
     let key_columns = |batch: &RecordBatch| -> Result<Vec<ArrayRef>> {
         keys.iter()
             .map(|k| {
-                batch.column_by_name(k).cloned().ok_or_else(|| {
-                    Error::InvalidArgument(format!("merge source lacks key column {k:?}"))
-                })
+                batch
+                    .column_by_name(k)
+                    .cloned()
+                    .ok_or_else(|| Error::InvalidArgument(format!("merge source lacks key column {k:?}")))
             })
             .collect()
     };
     let converter = RowConverter::new(
         keys.iter()
-            .map(|k| {
-                Ok(SortField::new(
-                    schema.field_with_name(k)?.data_type().clone(),
-                ))
-            })
+            .map(|k| Ok(SortField::new(schema.field_with_name(k)?.data_type().clone())))
             .collect::<Result<Vec<_>>>()?,
     )?;
     let target_rows = converter.convert_columns(&key_columns(&target)?)?;
@@ -820,35 +699,21 @@ fn merge_batches(
     let mut by_key = HashMap::with_capacity(source.num_rows());
     for i in 0..source.num_rows() {
         if by_key.insert(source_rows.row(i), i).is_some() {
-            return Err(Error::InvalidArgument(
-                "merge source has two rows with the same key".into(),
-            ));
+            return Err(Error::InvalidArgument("merge source has two rows with the same key".into()));
         }
     }
-    let matches: Vec<Option<usize>> = (0..target.num_rows())
-        .map(|i| by_key.get(&target_rows.row(i)).copied())
-        .collect();
+    let matches: Vec<Option<usize>> = (0..target.num_rows()).map(|i| by_key.get(&target_rows.row(i)).copied()).collect();
     let matched: HashSet<usize> = matches.iter().flatten().copied().collect();
-    let inserted = UInt32Array::from_iter_values(
-        (0..source.num_rows())
-            .filter(|i| !matched.contains(i))
-            .map(|i| i as u32),
-    );
+    let inserted = UInt32Array::from_iter_values((0..source.num_rows()).filter(|i| !matched.contains(i)).map(|i| i as u32));
     let update: HashSet<&str> = update.iter().map(String::as_str).collect();
-    let indices: Vec<(usize, usize)> = matches
-        .iter()
-        .enumerate()
-        .map(|(i, m)| m.map_or((0, i), |j| (1, j)))
-        .collect();
+    let indices: Vec<(usize, usize)> = matches.iter().enumerate().map(|(i, m)| m.map_or((0, i), |j| (1, j))).collect();
     let mut updated = vec![];
     let mut new = vec![];
     for field in schema.fields() {
         let old = target.column_by_name(field.name()).unwrap();
         let incoming = source.column_by_name(field.name());
         updated.push(match incoming {
-            Some(incoming) if update.contains(field.name().as_str()) => {
-                interleave(&[old.as_ref(), incoming.as_ref()], &indices)?
-            }
+            Some(incoming) if update.contains(field.name().as_str()) => interleave(&[old.as_ref(), incoming.as_ref()], &indices)?,
             _ => old.clone(),
         });
         new.push(match incoming {
@@ -871,18 +736,9 @@ mod tests {
     fn a_memory_scan_rejects_an_empty_batch_size() {
         let store = MemoryStore::new();
         let error = futures::executor::block_on(async {
-            let batch = RecordBatch::try_from_iter([(
-                "id",
-                Arc::new(UInt32Array::from(vec![1])) as ArrayRef,
-            )])?;
+            let batch = RecordBatch::try_from_iter([("id", Arc::new(UInt32Array::from(vec![1])) as ArrayRef)])?;
             store.create("t", batch, &CreateOptions::default()).await?;
-            store
-                .open("t")
-                .await?
-                .unwrap()
-                .scan(None, &Dnf::default(), 0)
-                .await
-                .map(|_| ())
+            store.open("t").await?.unwrap().scan(None, &Dnf::default(), 0).await.map(|_| ())
         })
         .unwrap_err();
         assert!(matches!(error, Error::InvalidArgument(_)), "{error}");
@@ -891,12 +747,7 @@ mod tests {
     #[test]
     fn version_at_finds_the_newest_of_equal_times() {
         let times = [10, 20, 20, 20, 30];
-        let at = |earliest: u64, t: i64| {
-            futures::executor::block_on(version_at(earliest, 4, t, |v| async move {
-                Ok(times[v as usize])
-            }))
-            .unwrap()
-        };
+        let at = |earliest: u64, t: i64| futures::executor::block_on(version_at(earliest, 4, t, |v| async move { Ok(times[v as usize]) })).unwrap();
         assert_eq!(at(0, 5), None);
         assert_eq!(at(0, 10), Some(0));
         assert_eq!(at(0, 19), Some(0));
