@@ -445,6 +445,14 @@ class Lake {
      * gamma_lake_restore. */
     void restore(int64_t at_micros) const { detail::check(gamma_lake_restore(lake_, at_micros)); }
 
+    /* Rewrites the tables a scan in key order does not return in key order and returns their
+     * addresses as column table_addr; see gamma_lake_sort_tables. */
+    Stream sort_tables() const {
+        ArrowArrayStream out{};
+        detail::check(gamma_lake_sort_tables(lake_, &out));
+        return Stream(std::move(out));
+    }
+
     /* Adds the non-key columns of input as features or targets; see gamma_lake_add. */
     void add(Stream input, const AddOptions &options = {}) const {
         GammaLakeAddOptions raw = options.to_c();

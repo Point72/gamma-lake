@@ -486,6 +486,7 @@ static void test_lake(const std::string &base) {
     CHECK((notes["comment"] == Texts{"old f", "new f", std::nullopt}));
     CHECK((notes["tags"] == Texts{"1", "0", "0"}));
     CHECK(collect(moved.describe()).rows == 5);
+    CHECK(collect(moved.sort_tables()).rows == 0);
     try {
         moved.annotate("nope", "x");
         CHECK(false);

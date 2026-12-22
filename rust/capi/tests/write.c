@@ -453,6 +453,14 @@ int main(void) {
     CHECK(gamma_lake_read(lake, features, 1, NULL, 0, NULL, &out) == GAMMA_LAKE_OK);
     CHECK(drain(&out, &nulls) == 5 && nulls == 2);
     CHECK(gamma_lake_restore(NULL, before_as_of) == GAMMA_LAKE_ERR_INVALID_ARGUMENT);
+
+    /* Index keys added over the index's range left it out of key order: only it is rewritten. */
+    CHECK(gamma_lake_sort_tables(lake, &out) == GAMMA_LAKE_OK);
+    CHECK(drain(&out, &nulls) == 1 && nulls == 0);
+    CHECK(gamma_lake_sort_tables(lake, &out) == GAMMA_LAKE_OK);
+    CHECK(drain(&out, &nulls) == 0);
+    CHECK(gamma_lake_sort_tables(lake, NULL) == GAMMA_LAKE_ERR_INVALID_ARGUMENT);
+    CHECK(gamma_lake_sort_tables(NULL, &out) == GAMMA_LAKE_ERR_INVALID_ARGUMENT);
     gamma_lake_close(lake);
 
     remove_tree(base);

@@ -8,7 +8,7 @@ use std::mem::{offset_of, size_of};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
-use gamma_lake::arrow::array::{make_array, new_empty_array, ArrayData, ArrayRef};
+use gamma_lake::arrow::array::{make_array, new_empty_array, ArrayData, ArrayRef, StringArray};
 use gamma_lake::arrow::buffer::{BooleanBuffer, Buffer, NullBuffer};
 use gamma_lake::arrow::datatypes::{DataType, Schema, SchemaRef};
 use gamma_lake::arrow::error::ArrowError;
@@ -942,6 +942,24 @@ pub unsafe extern "C" fn gamma_lake_annotate(
 #[no_mangle]
 pub unsafe extern "C" fn gamma_lake_restore(lake: *const GammaLake, at_micros: i64) -> i32 {
     guard(|| lake_ref(lake)?.restore(at_micros))
+}
+
+/// Rewrites the index and each table of dense features or targets whose rows a scan in key
+/// order does not return in key order, so that reads need not sort them, and writes the
+/// addresses of the tables rewritten to *out as one column, table_addr. Each table is
+/// rewritten in one commit that changes no values. Like restore, this is not atomic across
+/// tables: GAMMA_LAKE_ERR_WRITE means it failed after rewriting some tables, which
+/// gamma_lake_last_error names. Other writers must not run at the same time.
+#[no_mangle]
+pub unsafe extern "C" fn gamma_lake_sort_tables(
+    lake: *const GammaLake,
+    out: *mut FFI_ArrowArrayStream,
+) -> i32 {
+    stream_call(lake, std::ptr::null(), out, |l, _| {
+        let addrs: ArrayRef = Arc::new(StringArray::from(l.sort_tables()?));
+        let batch = RecordBatch::try_from_iter([("table_addr", addrs)])?;
+        Ok(BatchStream::from_batches(batch.schema(), vec![batch]))
+    })
 }
 
 /// The comment and tags of each (features[i], table_addrs[i]), i < n, as columns

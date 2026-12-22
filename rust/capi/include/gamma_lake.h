@@ -503,6 +503,16 @@ int32_t gamma_lake_annotate(const struct GammaLake *lake,
 int32_t gamma_lake_restore(const struct GammaLake *lake, int64_t at_micros);
 
 /**
+ * Rewrites the index and each table of dense features or targets whose rows a scan in key
+ * order does not return in key order, so that reads need not sort them, and writes the
+ * addresses of the tables rewritten to *out as one column, table_addr. Each table is
+ * rewritten in one commit that changes no values. Like restore, this is not atomic across
+ * tables: GAMMA_LAKE_ERR_WRITE means it failed after rewriting some tables, which
+ * gamma_lake_last_error names. Other writers must not run at the same time.
+ */
+int32_t gamma_lake_sort_tables(const struct GammaLake *lake, struct ArrowArrayStream *out);
+
+/**
  * The comment and tags of each (features[i], table_addrs[i]), i < n, as columns
  * feature_name, table_addr, comment (null when unset) and tags (list of strings, empty when
  * unset), one row per pair in order.
