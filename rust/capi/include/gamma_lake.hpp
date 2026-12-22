@@ -329,6 +329,11 @@ class Lake {
     Lake &operator=(const Lake &) = delete;
     ~Lake() { gamma_lake_close(lake_); }
 
+    /* Where the lake's tables are: a local directory or URL. */
+    std::string location() const { return checked(gamma_lake_location(lake_)); }
+
+    std::string primary_sort_key() const { return checked(gamma_lake_primary_sort_key(lake_)); }
+
     /* The index schema, whose fields are the sort keys. */
     Schema sort_keys() const {
         ArrowSchema out{};
@@ -445,6 +450,14 @@ class Lake {
      * gamma_lake_restore. */
     void restore(int64_t at_micros) const { detail::check(gamma_lake_restore(lake_, at_micros)); }
 
+    /* Rewrites the tables a scan in key order does not return in key order and returns their
+     * addresses as column table_addr; see gamma_lake_sort_tables. */
+    Stream sort_tables() const {
+        ArrowArrayStream out{};
+        detail::check(gamma_lake_sort_tables(lake_, &out));
+        return Stream(std::move(out));
+    }
+
     /* Adds the non-key columns of input as features or targets; see gamma_lake_add. */
     void add(Stream input, const AddOptions &options = {}) const {
         GammaLakeAddOptions raw = options.to_c();
@@ -458,6 +471,13 @@ class Lake {
 
   private:
     explicit Lake(GammaLake *lake) noexcept : lake_(lake) {}
+
+    static std::string checked(const char *value) {
+        if (value == nullptr) {
+            throw Error(GAMMA_LAKE_ERR_INVALID_ARGUMENT, "the lake was moved from");
+        }
+        return value;
+    }
 
     GammaLake *lake_;
 };

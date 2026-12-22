@@ -8,6 +8,8 @@
 
 pub mod abi;
 pub mod ffi;
+mod lock;
+mod table;
 
 pub use abi::{abi_compatible, assert_abi_compatible, ABI_MIN_COMPATIBLE_MINOR, ABI_VERSION_MAJOR, ABI_VERSION_MINOR, ABI_VERSION_PATCH};
 pub use ffi::{lake_into_handle, GammaLake};
