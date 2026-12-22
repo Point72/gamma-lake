@@ -20,6 +20,22 @@ extension; the Python package returns [Polars](https://pola.rs/) DataFrames.
 It was built to solve the real-world pain points that teams encounter when using flat Parquet files for ML feature
 storage: expensive column additions, no versioning, and painful cross-team collaboration.
 
+## C ABI
+
+`rust/capi` builds `libgamma_lake_capi`, a C ABI over the Rust crate with the
+generated header `rust/capi/include/gamma_lake.h` and a hand-written C++ wrapper
+`gamma_lake.hpp` beside it. Wheels ship the library under `gammalake/lib` and
+both headers under `gammalake/include/gamma_lake`, and the Python extension
+links against it rather than compiling the crate in. The tests compile a C and a
+C++ program against the installed package to prove the wheel is consumable. Other
+projects build against the installed wheel with `gammalake.get_include()`,
+`get_library_dirs()`, `get_libraries()`, and `get_prefix()`.
+
+`HATCH_RS_LIBRARY_SOURCE` chooses where the library comes from at build time:
+`bundled` (the default, for wheels), `external` (a prebuilt library found
+through `HATCH_RS_LIBRARY_ROOT`, pkg-config, or the conda prefix), or `direct`
+(compile the crate in).
+
 ## Why Gamma Lake?
 
 The most common alternative — storing features in per-day Parquet files — breaks down quickly:
@@ -399,3 +415,6 @@ Check out the [contribution guide](https://github.com/Point72/gamma-lake/wiki/Co
 ## License
 
 Apache-2.0 — see [LICENSE](LICENSE) for details.
+
+> [!NOTE]
+> This library was generated using [copier](https://copier.readthedocs.io/en/stable/) from the [Base Python Project Template repository](https://github.com/python-project-templates/base).
