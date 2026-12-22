@@ -22,8 +22,8 @@ import pytest
 from deltalake import DeltaTable, write_deltalake
 from polars.testing import assert_frame_equal
 
-from gammalake import GammaFeatureLake
-from gammalake.tests._model import KEYS, Model, frame, keys, scenarios
+from gamma_lake import GammaFeatureLake
+from gamma_lake.tests._model import KEYS, Model, frame, keys, scenarios
 
 # Old-engine bugs the model does not reproduce (Point72/gamma-lake#45, #46 and #48). Scenarios
 # that exercise them are compared between engines only.

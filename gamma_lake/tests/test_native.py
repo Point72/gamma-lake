@@ -25,12 +25,12 @@ from deltalake import write_deltalake
 from polars.testing import assert_frame_equal
 from pydantic import ValidationError
 
-import gammalake
-from gammalake import DeltaOptions, GammaFeatureLake, UnsupportedError, gammalake as native
-from gammalake.abstract import MissingFeaturesException, MissingOrMisregisteredSignalsException, UninitializedDeltaLakeException
-from gammalake.gamma_feature_lake import ArrowSchema
-from gammalake.native import NativeLake
-from gammalake.tests._model import KEYS, ts
+import gamma_lake
+from gamma_lake import DeltaOptions, GammaFeatureLake, UnsupportedError, gamma_lake as native
+from gamma_lake.abstract import MissingFeaturesException, MissingOrMisregisteredSignalsException, UninitializedDeltaLakeException
+from gamma_lake.gamma_feature_lake import ArrowSchema
+from gamma_lake.native import NativeLake
+from gamma_lake.tests._model import KEYS, ts
 
 EQ = "=="
 GE = ">="
@@ -46,7 +46,7 @@ SYMBOLS = ["A", "B", "C"]
 
 
 def test_native_version_matches_package():
-    assert native.version() == gammalake.__version__
+    assert native.version() == gamma_lake.__version__
 
 
 def frame(days, symbols, **features) -> pl.DataFrame:
@@ -309,7 +309,7 @@ def test_validate_reports_misaligned_tables(tmp_path):
     ],
 )
 def test_coerce_accepts_compatible_literals(dtype, value, expected):
-    assert gammalake.native._coerce("x", dtype, value) == expected
+    assert gamma_lake.native._coerce("x", dtype, value) == expected
 
 
 @pytest.mark.parametrize(
@@ -330,34 +330,34 @@ def test_coerce_accepts_compatible_literals(dtype, value, expected):
 )
 def test_coerce_rejects_incompatible_literals(dtype, value):
     with pytest.raises(UnsupportedError, match="cannot compare 'x'"):
-        gammalake.native._coerce("x", dtype, value)
+        gamma_lake.native._coerce("x", dtype, value)
 
 
 def test_encode_rejects_values_outside_the_dtype_range():
     with pytest.raises(UnsupportedError, match=r"cannot represent \[128\] as 'x' \(Int8\)"):
-        gammalake.native._encode("x", pl.Int8, [128])
+        gamma_lake.native._encode("x", pl.Int8, [128])
 
 
 def test_encode_uses_arrow_utf8_for_polars_strings():
-    assert gammalake.native._encode("x", pl.String, ["A", "B"]).type == pa.string()
+    assert gamma_lake.native._encode("x", pl.String, ["A", "B"]).type == pa.string()
 
 
 def test_predicates_with_too_many_clauses_are_not_expanded(monkeypatch):
-    convert = gammalake.native.convert_expr_to_dnf
+    convert = gamma_lake.native.convert_expr_to_dnf
 
     def expand(node, schema):
-        assert gammalake.native._dnf_size(node)[0] <= gammalake.native._MAX_CLAUSES
+        assert gamma_lake.native._dnf_size(node)[0] <= gamma_lake.native._MAX_CLAUSES
         return convert(node, schema)
 
-    monkeypatch.setattr(gammalake.native, "convert_expr_to_dnf", expand)
+    monkeypatch.setattr(gamma_lake.native, "convert_expr_to_dnf", expand)
     # 2 ** 30 clauses as an AND of ORs, and 2 ** 7 as the NOT of a 7-clause OR of ANDs.
     wide = functools.reduce(operator.and_, [(pl.col("x") == i) | (pl.col("i") == i) for i in range(30)])
-    assert len(gammalake.native._pushdown(wide, PUSHDOWN_SCHEMA, ["x", "i"])) == 64
+    assert len(gamma_lake.native._pushdown(wide, PUSHDOWN_SCHEMA, ["x", "i"])) == 64
     negated = ~functools.reduce(operator.or_, [(pl.col("x") == i) & (pl.col("i") == i) for i in range(7)])
-    assert gammalake.native._pushdown(negated, PUSHDOWN_SCHEMA, ["x", "i"]) == [[]]
+    assert gamma_lake.native._pushdown(negated, PUSHDOWN_SCHEMA, ["x", "i"]) == [[]]
     # Conjuncts that restrict nothing pushed do not crowd out one that does.
     selective = functools.reduce(operator.and_, [(pl.col("f") > i) | (pl.col("f") < -i) for i in range(7)], pl.col("x") == 1)
-    assert [[t[:2] for t in clause] for clause in gammalake.native._pushdown(selective, PUSHDOWN_SCHEMA, ["x", "f"])] == [[("x", EQ)]]
+    assert [[t[:2] for t in clause] for clause in gamma_lake.native._pushdown(selective, PUSHDOWN_SCHEMA, ["x", "f"])] == [[("x", EQ)]]
 
 
 def test_date_bounds_compare_as_midnight_utc(lake):
@@ -417,7 +417,7 @@ def test_bounds_of_another_type_select_what_polars_selects(tmp_path, key_type, k
 def test_sub_microsecond_numpy_bounds_are_exact_on_a_nanosecond_column():
     """A sort key of an existing lake can read as ``Datetime("ns")``, which compares a nanosecond literal exactly."""
     bound = np.datetime64("2024-01-02T00:00:00.000000999", "ns")
-    assert gammalake.native._encode("x", pl.Datetime("ns"), [bound]).cast(pa.int64()).to_pylist() == [bound.astype(np.int64)]
+    assert gamma_lake.native._encode("x", pl.Datetime("ns"), [bound]).cast(pa.int64()).to_pylist() == [bound.astype(np.int64)]
 
 
 def test_literals_in_another_time_zone_are_unsupported(lake):
@@ -720,18 +720,18 @@ def test_index_and_metadata_frames_push_predicates(lake_path):
 )
 def test_pushdown_keeps_only_parts_that_select_a_superset(predicate, expected):
     def source(with_columns, pushed_predicate, n_rows, batch_size):
-        dnf = gammalake.native._dnf(gammalake.native._pushdown(pushed_predicate, PUSHDOWN_SCHEMA, list(PUSHDOWN_SCHEMA)))
+        dnf = gamma_lake.native._dnf(gamma_lake.native._pushdown(pushed_predicate, PUSHDOWN_SCHEMA, list(PUSHDOWN_SCHEMA)))
         seen.append([sorted((c, op) for c, op, _ in clause) for clause in dnf])
         yield pl.DataFrame(schema=PUSHDOWN_SCHEMA)
 
     seen = []
-    gammalake.native.register_io_source_with_is_pure(source, schema=PUSHDOWN_SCHEMA).filter(predicate).collect()
+    gamma_lake.native.register_io_source_with_is_pure(source, schema=PUSHDOWN_SCHEMA).filter(predicate).collect()
     assert seen == [expected]
 
 
 def test_an_empty_not_in_is_not_pushed():
     # Polars keeps null rows for ``~is_in([])``; the core would drop them.
-    assert gammalake.native._pushdown(~pl.col("x").is_in([]), PUSHDOWN_SCHEMA, ["x"]) == [[]]
+    assert gamma_lake.native._pushdown(~pl.col("x").is_in([]), PUSHDOWN_SCHEMA, ["x"]) == [[]]
 
 
 def test_scan_slices_before_filtering(lake_path):

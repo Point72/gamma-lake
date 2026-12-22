@@ -43,6 +43,7 @@ passed to the constructor, assigned or passed to `model_copy(update=...)`; readi
 
 | 0.2                                                                                  | 0.3                                                            |
 | ------------------------------------------------------------------------------------ | -------------------------------------------------------------- |
+| `import gammalake`                                                                   | `import gamma_lake`: the package is renamed                    |
 | `gammalake.io` (`FrameIO`, `PolarsIO`)                                               | Removed                                                        |
 | `gammalake.metadata`                                                                 | Removed; the core creates and writes the metadata tables       |
 | `DEFAULT_INDEX_SCHEMA`                                                               | Removed; `initialize()` without a schema uses the same default |
@@ -106,7 +107,7 @@ A write that conflicts on every attempt raises `ConflictError`, and can be run a
 rolled back and, as in 0.2, raises the exception it failed with; a note names the step that failed. If the rollback
 cannot undo every commit, because another writer has since rewritten a table, the write raises `PartialWriteError`,
 which names the tables that may hold part of it. Requests the core cannot serve raise `UnsupportedError`. All three are
-importable from `gammalake`. Errors that 0.2 raised from Polars or `deltalake` are now `UnsupportedError`, `ValueError`
+importable from `gamma_lake`. Errors that 0.2 raised from Polars or `deltalake` are now `UnsupportedError`, `ValueError`
 or `RuntimeError`. I/O failures that come with an operating system error raise the matching `OSError` subclass, such as
 `PermissionError`, instead; others, such as object store errors, raise `RuntimeError`.
 

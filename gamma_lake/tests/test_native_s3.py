@@ -9,9 +9,9 @@ import pytest
 from deltalake import DeltaTable, write_deltalake
 from polars.testing import assert_frame_equal
 
-from gammalake import DeltaOptions, GammaFeatureLake, gammalake as native
-from gammalake.native import NativeLake
-from gammalake.tests._model import KEYS, frame, keys
+from gamma_lake import DeltaOptions, GammaFeatureLake, gamma_lake as native
+from gamma_lake.native import NativeLake
+from gamma_lake.tests._model import KEYS, frame, keys
 
 moto_server = pytest.importorskip("moto.server")
 moto_auth = pytest.importorskip("moto.core.authorization")

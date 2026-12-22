@@ -5,9 +5,9 @@ import pyarrow as pa
 import pytest
 from polars.testing import assert_frame_equal
 
-from gammalake import GammaFeatureLake
-from gammalake.abstract import MissingFeaturesException
-from gammalake.tests._model import frame, keys, ts
+from gamma_lake import GammaFeatureLake
+from gamma_lake.abstract import MissingFeaturesException
+from gamma_lake.tests._model import frame, keys, ts
 
 datafusion = pytest.importorskip("datafusion")
 

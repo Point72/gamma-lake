@@ -11,9 +11,9 @@ import pyarrow as pa
 import pytest
 from deltalake import DeltaTable
 
-from gammalake import ConflictError, GammaFeatureLake, PartialWriteError
-from gammalake.native import NativeLake
-from gammalake.tests._model import frame, keys
+from gamma_lake import ConflictError, GammaFeatureLake, PartialWriteError
+from gamma_lake.native import NativeLake
+from gamma_lake.tests._model import frame, keys
 
 LOG = "transaction_log"
 LAKE_TABLES = {"index", "table_metadata", "feature_metadata", LOG}

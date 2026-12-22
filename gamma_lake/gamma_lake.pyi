@@ -14,7 +14,7 @@ class _ArrowSchemaLike(Protocol):
     def __arrow_c_schema__(self) -> object: ...
 
 class _DeltaOptions(Protocol):
-    """Read by attribute, as from a ``gammalake.native.DeltaOptions``."""
+    """Read by attribute, as from a ``gamma_lake.native.DeltaOptions``."""
 
     compression: str
     target_file_size: int

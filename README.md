@@ -55,7 +55,7 @@ import polars as pl
 import pyarrow as pa
 from ccflow import ArrowSchema
 
-from gammalake import GammaFeatureLake
+from gamma_lake import GammaFeatureLake
 
 # 1. Create and initialise a feature lake
 with tempfile.TemporaryDirectory() as tmp:
@@ -245,7 +245,7 @@ process one at a time and leaves the rest to the caller:
 - Reads take no lock. A read that overlaps a write, from this process or another, can see part of the write, with
   tables misaligned with the index. Hold the lake-wide lock around reads too, or read only while no write runs.
 
-Reading through a `gammalake.native.NativeLake` opened with `validate=True` detects misaligned tables.
+Reading through a `gamma_lake.native.NativeLake` opened with `validate=True` detects misaligned tables.
 
 A write commits to several Delta tables: the feature tables first, then the index, then the metadata tables, so
 metadata becomes visible only after the feature and index writes succeed. Each commit is atomic, and writes to one
@@ -335,13 +335,13 @@ runtime-feature methods, are not logged.
 
 ## Core API
 
-`gammalake.native.NativeLake` exposes the same core with a different contract, for example accepting any Arrow data;
+`gamma_lake.native.NativeLake` exposes the same core with a different contract, for example accepting any Arrow data;
 see [Native Engine](https://github.com/Point72/gamma-lake/wiki/Native-Engine#gammafeaturelake-or-nativelake).
 
 ```python
 from datetime import date
 
-from gammalake import GammaFeatureLake
+from gamma_lake import GammaFeatureLake
 
 lake = GammaFeatureLake(base_path="s3://my-bucket/features")
 

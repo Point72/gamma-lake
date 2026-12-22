@@ -3,7 +3,7 @@ import sys
 import textwrap
 
 
-def test_gammalake_works_without_ray_or_deltalake(tmp_path):
+def test_gamma_lake_works_without_ray_or_deltalake(tmp_path):
     script = textwrap.dedent(
         """
         import sys
@@ -13,7 +13,7 @@ def test_gammalake_works_without_ray_or_deltalake(tmp_path):
 
         import polars as pl
 
-        from gammalake import GammaFeatureLake
+        from gamma_lake import GammaFeatureLake
 
         lake = GammaFeatureLake(base_path=sys.argv[1]).initialize()
         frame = pl.DataFrame(

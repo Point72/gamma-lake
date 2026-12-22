@@ -3,7 +3,7 @@
 Gamma Lake reads and writes lakes through a Rust core in `rust/`, built on delta-rs and DataFusion. The core is exposed
 two ways:
 
-- to Python through `GammaFeatureLake` and `gammalake.native.NativeLake`,
+- to Python through `GammaFeatureLake` and `gamma_lake.native.NativeLake`,
 - to Rust as the `gamma_lake` crate.
 
 Python exchanges Arrow record batch streams with Rust through the

@@ -18,8 +18,8 @@ import pytest
 from deltalake import DeltaTable, write_deltalake
 from polars.testing import assert_frame_equal
 
-from gammalake import GammaFeatureLake, gammalake as native
-from gammalake.tests._model import KEYS
+from gamma_lake import GammaFeatureLake, gamma_lake as native
+from gamma_lake.tests._model import KEYS
 
 DAYS, SYMBOLS, APPENDS = 40, [f"S{i:02d}" for i in range(30)], 4
 T0 = dt.datetime(2024, 1, 1, tzinfo=dt.UTC)

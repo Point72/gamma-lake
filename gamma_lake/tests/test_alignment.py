@@ -8,9 +8,9 @@ import pytest
 from ccflow import ArrowSchema
 from polars.testing import assert_frame_equal
 
-from gammalake import GammaFeatureLake
-from gammalake.native import NativeLake
-from gammalake.tests._model import KEYS, Model, frame, keys
+from gamma_lake import GammaFeatureLake
+from gamma_lake.native import NativeLake
+from gamma_lake.tests._model import KEYS, Model, frame, keys
 
 FIELDS = {"timestamp": pa.timestamp("us", tz="UTC"), "symbol": pa.string()}
 WRITES = {"feature": "add_features", "target": "add_targets", "sparse_feature": "add_sparse_features"}

@@ -1,6 +1,6 @@
 """Read and write a gamma-lake through the native (Rust) core.
 
-``NativeLake`` reads and writes the same Delta tables as :class:`~gammalake.GammaFeatureLake`,
+``NativeLake`` reads and writes the same Delta tables as :class:`~gamma_lake.GammaFeatureLake`,
 which is built on it, and returns Polars frames. Feature and target tables are aligned to the
 index by row position, and writes pad every table holding a feature or target version so that
 this alignment holds. Tables holding only as-of and sparse features may be unpadded; those
@@ -42,9 +42,9 @@ from polars_io_tools.io_sources.enum import BooleanFunctionType, OperatorType
 from polars_io_tools.io_sources.util import register_io_source_with_is_pure
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from gammalake import gammalake as _native
-from gammalake._topo import deserialize_expression, with_columns_topo
-from gammalake.abstract import MissingFeaturesException
+from gamma_lake import gamma_lake as _native
+from gamma_lake._topo import deserialize_expression, with_columns_topo
+from gamma_lake.abstract import MissingFeaturesException
 
 __all__ = ("ConflictError", "DeltaOptions", "NativeLake", "PartialWriteError", "UnsupportedError")
 
@@ -362,7 +362,7 @@ def _scan(schema: pl.Schema, open_stream, base: list[list[Term]], filter_schema:
                 frame = frame.select(with_columns)
             yield frame
 
-    return register_io_source_with_is_pure(source, schema=schema, explain_name="gammalake_native")
+    return register_io_source_with_is_pure(source, schema=schema, explain_name="gamma_lake_native")
 
 
 def _head(frames: Iterator[pl.DataFrame], n_rows: int | None) -> Iterator[pl.DataFrame]:
