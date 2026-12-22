@@ -77,12 +77,33 @@ int main(void) {
   successfully or not.
 - Streams and schemas returned are written to caller-allocated structs on success only, and the caller releases them.
   They stay valid after `gamma_lake_close`.
-- `GammaLakeOptions` and `GammaLakeAddOptions` start with `struct_size`, which callers set to `sizeof` the struct they
-  compiled against, so structs from older headers stay valid.
+- `gamma_lake_last_error_info` gives the details of the last call for callers that map errors to their own types: the
+  error a write failed with and the tables it committed (`GAMMA_LAKE_ERR_WRITE`), the table that changed
+  (`GAMMA_LAKE_ERR_CONFLICT`), the feature and signal type of an `GAMMA_LAKE_ERR_UNSUPPORTED` read, the kind of an
+  underlying I/O error (`GAMMA_LAKE_IO_*`) and the error object of a failed lock callback (`GAMMA_LAKE_ERR_LOCK`).
+- `GammaLakeOptions`, `GammaLakeAddOptions`, `GammaLakeErrorInfo` and `GammaLakeLock` start with `struct_size`, which
+  callers set to `sizeof` the struct they compiled against, so structs from older headers stay valid.
 - One `GammaLake` may be used from several threads; a stream is used by one thread at a time. Arrow callbacks passed in
   must not throw C++ exceptions or unwind.
 - A `GammaLake *` from `gamma_lake_capi::lake_into_handle` may only be passed to the functions of the same linked copy of
   the library: a Rust cdylib that embeds the crate and a separately loaded `libgamma_lake_capi` are different copies.
+
+## Bindings
+
+The Python extension uses the library through these functions as well as the ones above, and other language bindings
+can too:
+
+- `gamma_lake_location`, `gamma_lake_primary_sort_key` and the `_schema` functions of the metadata tables and the
+  transaction log describe a lake.
+- `gamma_lake_resolve` and `gamma_lake_resolve_versions` return the feature metadata rows a read would read, and
+  `gamma_lake_read_selected` reads such rows.
+- `gamma_lake_add_expressions` registers runtime-computed features, `gamma_lake_annotate_many` annotates several
+  features in one write, `gamma_lake_consolidate` moves features into one table and `gamma_lake_sort_tables` rewrites
+  tables out of key order.
+- `GammaLakeOptions.lock` holds a `GammaLakeLock`, callbacks that lock each table around its commits.
+- `gamma_lake_feature_table` and `gamma_lake_feature_table_provider` give the features of a lake as a datafusion-ffi
+  `FFI_TableProvider`, for a DataFusion session of the same DataFusion version.
+- The `gamma_lake_unstable_*` counters exist for gamma-lake's own tests and may change in any release.
 
 `gamma_lake_abi_header_compatible()` asks the loaded library whether it serves the ABI version of the header the caller
 was built with; `gamma_lake_abi_version` reports the library's own. The ABI version is the crate version.
