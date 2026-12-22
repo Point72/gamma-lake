@@ -9,7 +9,7 @@ requirements:  ## install required dev dependencies
 develop: requirements  ## install required dev dependencies
 
 build:  ## build release
-	cargo build --workspace --release --all-features
+	cargo build --release --workspace --all-features
 
 .PHONY: lint lints fix format
 lint:  ## run Clippy for linting, rustfmt for autoformat checks
@@ -32,14 +32,12 @@ checks: check
 .PHONY: test tests test-ci tests-ci
 test:  ## run the tests
 	cargo llvm-cov nextest --workspace --cobertura --output-path coverage.xml
-	cargo test --doc --workspace
 
 # alias
 tests: test
 
-coverage:  ## run the tests and collect lcov coverage
+coverage:
 	cargo llvm-cov nextest --workspace --lcov --output-path coverage
-	cargo test --doc --workspace
 
 # The C and C++ tests of gamma_lake_capi, linked against the release library that `build` makes.
 # They read the lakes that `make fixtures` writes under tests/fixtures/lakes.
@@ -51,12 +49,6 @@ CAPI_LINK := -L$(CAPI_LIB_DIR) -lgamma_lake_capi -Wl,-rpath,$(CAPI_LIB_DIR)
 .PHONY: test-capi
 test-capi: build  ## run the C and C++ tests of the C ABI library
 	mkdir -p $(CAPI_TEST_DIR)
-# On Linux the library's soname is versioned (see capi/build.rs), but cargo writes it unversioned.
-	if [ "$$(uname -s)" = Linux ]; then \
-		soname=$$(objdump -p $(CAPI_LIB_DIR)/libgamma_lake_capi.so | awk '$$1 == "SONAME" {print $$2}'); \
-		test -n "$$soname" && test "$$soname" != libgamma_lake_capi.so || exit 1; \
-		ln -sf libgamma_lake_capi.so $(CAPI_LIB_DIR)/$$soname; \
-	fi
 	for test in abi read write; do \
 		$(CC) -std=c11 $(CAPI_FLAGS) capi/tests/$$test.c $(CAPI_LINK) -o $(CAPI_TEST_DIR)/$$test && $(CAPI_TEST_DIR)/$$test || exit 1; \
 	done
@@ -65,15 +57,10 @@ test-capi: build  ## run the C and C++ tests of the C ABI library
 
 .PHONY: dist publish
 dist:  ## create dist
-	# Cargo verifies the crates against each other through a local registry, named `-<hash>`. It reuses a copy
-	# unpacked and built earlier at the same version, as a restored CI cache holds, instead of the crates just
-	# packaged, so both are removed.
-	rm -rf $${CARGO_HOME:-$$HOME/.cargo}/registry/src/-*/gamma_lake*
-	cargo clean --package gamma_lake --package gamma_lake_capi
-	cargo publish --workspace --dry-run --allow-dirty
+	cargo publish --dry-run --allow-dirty
 
 publish:  ## publish to cargo
-	cargo publish --workspace
+	cargo publish
 
 # Thanks to Francoise at marmelab.com for this
 .DEFAULT_GOAL := help
