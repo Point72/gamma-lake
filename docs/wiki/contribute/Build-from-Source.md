@@ -10,24 +10,22 @@
 
 ## Make commands
 
-As a convenience, `gamma-lake` uses a `Makefile` for commonly used commands. Running `make` with no arguments prints every command; the main ones are
+As a convenience, `gamma-lake` uses a `Makefile` for commonly used commands. You can print the main available commands by running `make` with no arguments
 
 ```bash
 > make
 
-build                          build the project
+build                          build the library
 clean                          clean the repository
-develop                        setup project for development
-fix                            run project autoformatters
-install                        install python library
-lint                           run project linters
-test                           run all tests
-test-compat                    compare reads and written files with the pure-Python engine of COMPAT_REF
+fix                            run autofixers
+install                        install library
+lint                           run lints
+test                           run the tests
 ```
 
 ## Prerequisites
 
-Building `gamma-lake` needs Python 3.11 or later and a Rust toolchain; see [Install Rust](#install-rust).
+`gamma-lake` has a few system-level dependencies which you can install from your machine package manager. Other package managers like `conda`, `nix`, etc, should also work fine.
 
 ## Clone
 
@@ -64,27 +62,53 @@ make build
 
 `gamma-lake` has linting and auto formatting.
 
-| Language | Linter      | Autoformatter | Description    |
-| :------- | :---------- | :------------ | :------------- |
-| Python   | `ruff`      | `ruff`        | Style, imports |
-| Rust     | `clippy`    | `rustfmt`     | Style          |
-| Markdown | `mdformat`  | `mdformat`    | Style          |
-| Markdown | `codespell` |               | Spelling       |
+| Language | Linter      | Autoformatter | Description |
+| :------- | :---------- | :------------ | :---------- |
+| Python   | `ruff`      | `ruff`        | Style       |
+| Python   | `ruff`      | `ruff`        | Imports     |
+| Rust     | `clippy`    | `clippy`      | Style       |
+| Markdown | `mdformat`  | `mdformat`    | Style       |
+| Markdown | `codespell` |               | Spelling    |
 
-Run all linters or formatters together:
+**Python Linting**
 
 ```bash
-make lint
-make fix
+make lint-py
 ```
 
-The corresponding language-specific targets are `lint-py`, `lint-rs`, `lint-docs`,
-`fix-py`, `fix-rs` and `fix-docs`.
+**Python Autoformatting**
+
+```bash
+make fix-py
+```
+
+**Rust Linting**
+
+```bash
+make lint-rs
+```
+
+**Rust Autoformatting**
+
+```bash
+make fix-rs
+```
+
+**Documentation Linting**
+
+```bash
+make lint-docs
+```
+
+**Documentation Autoformatting**
+
+```bash
+make fix-docs
+```
 
 ## Testing
 
-`gamma-lake` has Python tests, run with `pytest`, and Rust tests, run with `cargo nextest`. First, install the
-development dependencies with
+`gamma-lake` has both Python and JavaScript tests. The bulk of the functionality is tested in Python, which can be run via `pytest`. First, install the Python development dependencies with
 
 ```bash
 make develop
