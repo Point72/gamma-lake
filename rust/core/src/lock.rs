@@ -192,6 +192,29 @@ impl StoredTable for LockingTable {
         self.table.scan(columns, dnf, batch_size).await
     }
 
+    async fn scan_ordered(
+        &self,
+        columns: Option<&[String]>,
+        dnf: &Dnf,
+        batch_size: usize,
+        order: &[String],
+    ) -> Result<TableScan> {
+        self.table
+            .scan_ordered(columns, dnf, batch_size, order)
+            .await
+    }
+
+    async fn rewrite_ordered(
+        self: Box<Self>,
+        order: &[String],
+        budget: Option<usize>,
+    ) -> Result<bool> {
+        let Self { store, name, table } = *self;
+        store
+            .commit(&name, table.rewrite_ordered(order, budget))
+            .await
+    }
+
     async fn append(self: Box<Self>, batch: RecordBatch) -> Result<()> {
         let Self { store, name, table } = *self;
         store.commit(&name, table.append(batch)).await

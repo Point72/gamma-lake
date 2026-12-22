@@ -51,6 +51,25 @@ Filters arrive as a predicate in disjunctive normal form (an OR of ANDs of colum
 sort keys, since those are the only columns shared by the index and every feature table. DataFusion executes the scan of
 each table, applying the predicate and the projection to the Parquet files.
 
+The default backend reads the files of the index and of each dense table in the order of their minimum, then maximum,
+primary sort key, then of the other sort keys for files with equal bounds, such as parts of one timestamp, split into
+ranges that are decoded in parallel and returned in that order. The core checks that the
+rows arrive in key order and sorts a table only when they do not. Rows in up to 64 runs that are each in order are
+merged instead of sorted. Under `memory_limit`, every table is sorted instead; see [Memory](#memory).
+
+A table reads without sorting when each of its files holds its rows in key order and the files' key ranges do not
+overlap. Appends and merges leave tables that way, and so did the appends of gamma-lake 0.2. Tables are left out of
+order by:
+
+- merges written by gamma-lake 0.2, or by the fallback Delta merge for tables with deletion vectors or without
+  statistics on the primary sort key;
+- writes of new keys inside a table's range, such as new symbols for timestamps already stored;
+- files rewritten outside gamma-lake, for example by a Z-order, or by the `deltalake` writer given a table of several
+  chunks, whose batches it writes in any order.
+
+`sort_tables()` checks the index and every table of features or targets, and rewrites those out of order, each in one
+commit that changes no values, and returns their addresses.
+
 When `NativeLake` is opened with `validate=True`, a read also checks that the sort keys of every dense table it reads match
 the index row by row, and fails on the first mismatch.
 
@@ -61,7 +80,9 @@ A write splits its input by the feature table that holds the latest version of e
 - Keys after the end of everything stored append to the index and to the tables.
 - New features get a new table, padded with null rows so that it lines up with the index.
 - Input that overlaps stored rows replaces those features over the input's key range. In copy mode the features move to a
-  new table; in merge mode the existing table is updated with a Delta merge.
+  new table; in merge mode the existing table is updated in place. The default backend rewrites the files the input's
+  key range touches with the merged rows in key order, in one Delta write, and falls back to a Delta merge for tables
+  with deletion vectors or without statistics on the primary sort key.
 - A feature keeps its kind of signal type: a write of it as another kind fails before anything is written, though
   features and targets can be written as each other, so as-of and sparse features keep tables of their own. A table
   that ever held a feature or target version, including one that 0.2 left holding an as-of or sparse version too, is
@@ -87,8 +108,8 @@ all.
 ## Files
 
 Every table of the default backend is an unpartitioned Delta table of parquet files, compressed with zstd unless
-`DeltaOptions.compression` selects another codec. Rows are in key order, except in files written by merges, and a row
-group holds up to about a million rows.
+`DeltaOptions.compression` selects another codec. Rows are in key order, except in files written by a fallback Delta
+merge, and a row group holds up to about a million rows.
 
 ## Threads
 
@@ -108,10 +129,13 @@ cores, use CPU affinity (`taskset`) as well. Polars has its own pool, set with `
 
 ## Memory
 
-By default a read sorts the tables it reads in memory, up to 16 at once, so its peak memory is about the size of the data it reads, and
-more for tables stored out of key order. A write holds in memory its input, the index rows up to the input's largest
-primary key and the metadata tables; a copy-mode overlap also holds every row of the table it rewrites. The 0.2 engine
-did the same, and `memory_limit` does not apply to writes.
+By default a read decodes the tables it reads into memory, up to 16 at once, and sorts those stored out of key order, so
+its peak memory is about the size of the data it reads, and more for the tables it sorts. A write holds in memory its
+input, the index rows up to the input's largest primary key and the metadata tables; a copy-mode overlap also holds
+every row of the table it rewrites, and a merge-mode overlap the rows of the files its key range touches while it joins
+and sorts them, streaming them into the files it writes. The 0.2 engine did the same, and `memory_limit` does not
+apply to writes. `sort_tables()` streams each table it rewrites through a sort, which under `memory_limit` spills
+beyond the limit.
 
 The `memory_limit` option (`NativeLake(memory_limit=...)`, `GammaFeatureLake(memory_limit=...)`,
 `LakeOptions::memory_limit` in Rust) bounds the memory a read uses for sorting. The

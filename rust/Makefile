@@ -43,6 +43,11 @@ coverage:  ## run the tests and collect lcov coverage
 
 .PHONY: dist publish
 dist:  ## create dist
+	# Cargo verifies the crates against each other through a local registry, named `-<hash>`. It reuses a copy
+	# unpacked and built earlier at the same version, as a restored CI cache holds, instead of the crates just
+	# packaged, so both are removed.
+	rm -rf $${CARGO_HOME:-$$HOME/.cargo}/registry/src/-*/gamma_lake*
+	cargo clean --package gamma_lake_core --package gamma_lake_delta --package gamma_lake
 	cargo publish --workspace --dry-run --allow-dirty
 
 publish:  ## publish to cargo
