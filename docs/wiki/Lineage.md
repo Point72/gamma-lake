@@ -1,11 +1,13 @@
 # Lineage and Write History
 
-Gamma Lake records where every write came from and when. Each call to a write method gets a `write_id`. The id is:
+Gamma Lake records where every write came from and when. Every write is a transaction with an id, its `write_id`.
+The id:
 
-- stored in the `write_id` and `created_at` columns of the `feature_metadata` rows the write creates;
-- attached to every Delta commit the write makes, as the `gammalake.write_id` commit metadata key;
-- the key of one row in the `lineage` system table, which holds what you passed as `lineage=` plus facts
-  captured automatically.
+- names the write in the transaction log (`transaction_id`);
+- marks every Delta commit the write makes, as the `gammaLakeTag` key of the commit's `commitInfo`;
+- is stored with `created_at` in the `feature_metadata` rows the write creates;
+- keys the write's row in the `lineage` table, which holds what you passed as `lineage=` plus facts the core records
+  about the write.
 
 ______________________________________________________________________
 
@@ -42,25 +44,26 @@ sort key), "known at 22:00 on June 3rd" (`knowledge_time`) and "loaded on June 4
 `upstream_snapshots` holds plain string snapshot ids, so lineage does not depend on any particular snapshot
 implementation.
 
-Set `Lineage.write_id` to use your own id, for example one from an orchestrator, instead of a generated UUID.
+To correlate a write with an orchestrator, put the orchestrator's id in `run.job_id`; the `write_id` is always the
+transaction id.
 
 ______________________________________________________________________
 
 ## What Is Captured Automatically
 
-| Column                     | Meaning                                                                                |
-| -------------------------- | -------------------------------------------------------------------------------------- |
-| `write_id`, `written_at`   | Id of the write and the UTC time it started (equal to `feature_metadata.created_at`)   |
-| `operation`                | The method that made the write, e.g. `add_features` or `consolidate_feature_groups`    |
-| `signal_type`, `owner`     | As passed to the write method                                                          |
-| `feature_names`            | Features written (empty for `add_index_rows`)                                          |
-| `table_addrs`              | Feature tables written, including new tables from copy-mode overlaps and consolidation |
-| `row_count`                | Input rows after de-duplication and null-key filtering                                 |
-| `range_start`, `range_end` | Minimum and maximum primary sort key of the input                                      |
-| `inputs`                   | JSON: feature versions read by runtime registrations and consolidations                |
-| `user`, `host`             | OS user and hostname                                                                   |
-| `environment`              | JSON: Python, gamma-lake, polars, deltalake, polars-io-tools and pyarrow versions      |
-| `run.ray_job_id`           | Filled in when Ray is initialized and you did not set it                               |
+| Column                     | Meaning                                                                                 |
+| -------------------------- | --------------------------------------------------------------------------------------- |
+| `write_id`, `written_at`   | Transaction id of the write and the UTC time its lineage row was written                |
+| `operation`                | `add`, `add_index_rows`, `add_expressions` (runtime-computed features) or `consolidate` |
+| `signal_type`, `owner`     | As passed to the write method                                                           |
+| `feature_names`            | Features written (empty for `add_index_rows`)                                           |
+| `table_addrs`              | Feature tables written, including new tables, padded tables and consolidated tables     |
+| `row_count`                | Input rows after de-duplication and null-key filtering                                  |
+| `range_start`, `range_end` | Minimum and maximum primary sort key of the input                                       |
+| `inputs`                   | JSON: feature versions read by runtime-computed registrations and consolidations        |
+| `user`, `host`             | OS user and hostname                                                                    |
+| `environment`              | JSON: Python, gamma-lake, polars and pyarrow versions                                   |
+| `run.ray_job_id`           | Filled in when Ray is initialized in the writing process and you did not set it         |
 
 Nested values (`sources`, `inputs`, `code`, `run`, `parameters`, `tags`, `environment`) are stored as JSON strings so
 the table schema stays stable as `Lineage` gains fields. Decode them with `pl.col("sources").str.json_decode()`.
@@ -76,9 +79,6 @@ lake = GammaFeatureLake(
 )
 ```
 
-`LineageCapture(enabled=False)` stops writing lineage rows and tagging commits. `feature_metadata.write_id` and
-`created_at` are still filled in.
-
 ______________________________________________________________________
 
 ## Querying Lineage
@@ -90,32 +90,34 @@ lake.lineage(written_after=datetime(2024, 6, 1, tzinfo=UTC))
 
 lake.history("close")    # one row per write of "close": version in effect, written_at, sources, ...
 lake.upstream("close_z")  # provenance graph: runtime roots, previous versions, snapshots, external sources
-lake.commits(write_id)    # every Delta commit (table, version, operation) a write made
+lake.lineage_frame()      # the raw table as a LazyFrame; filters on scalar columns are pushed into the scan
 ```
 
 `history(feature)` includes appends that did not create a new version. They carry the current version forward.
 
 `upstream(feature, version=None, max_depth=None)` returns one row per edge, walked breadth first:
 
-- `feature`: a stored feature that a runtime-computed feature is evaluated from;
+- `feature`: a stored feature that a runtime-computed feature reads, at the version recorded when it was registered;
 - `previous_version`: the prior version of the same feature, whose rows an overlap or consolidation carried forward;
 - `snapshot`: an `upstream_snapshots` entry on a write to that version;
 - `source`: a `sources` entry on a write to that version. `detail` holds the full `SourceRef` JSON.
 
-`commits(write_id)` reads the Delta commit history of every table in the lake, so it gets slower as the lake grows.
-Use it for audits, not in hot paths.
+To find the Delta commits of a write, look for its `write_id` under `gammaLakeTag` in each table's commit history,
+for example with `deltalake.DeltaTable(path).history()`. The commit that creates a table is marked too.
 
 ______________________________________________________________________
 
 ## Guarantees and Compatibility
 
-- The lineage row is written **last**, after the data, index, `table_metadata` and `feature_metadata` writes all
-  succeed, so a failed write leaves no lineage row. If the lineage write itself fails, the data is already visible.
-  You can still find it through `feature_metadata.write_id` and the commit tags.
+- The lineage row is part of the write's transaction. It is committed after the data, index and metadata tables,
+  so a reader never sees lineage for data that is not there, and a write that fails is rolled back with its lineage
+  row. Runtime-computed registrations and consolidations, which are not rolled back, raise `PartialWriteError` if
+  their lineage row cannot be written after their metadata was.
 - `restore_to_timestamp` restores the lineage table along with the rest of the lake.
 - Lakes created before lineage existed need no migration. Their `feature_metadata` gains the nullable `write_id` and
   `created_at` columns on the next write, and rows written earlier keep nulls. The `lineage` table is created on
-  the next write, or by calling `initialize()` again. Until then, `lineage()` returns an empty frame.
-- Commit tagging needs a `FrameIO` that forwards `commit_properties` (`PolarsIO` does). Custom backends opt in by
-  setting `supports_commit_metadata = True` and implementing `history()`. Other backends are called exactly as before,
-  and lineage rows are still written.
+  the next write, or by calling `initialize()` again. Until then, `lineage()` returns an empty frame. gamma-lake 0.2
+  keeps reading and writing such lakes; other tools that append to `feature_metadata` directly must append with
+  `schema_mode="merge"` once the columns exist.
+- The Rust crate takes lineage as a JSON object in `AddOptions::lineage`, `Lake::add_index_rows_with_lineage`,
+  `Lake::add_expressions_with_lineage` and `Lake::consolidate_with_lineage`, and reads it back with `Lake::lineage`.
