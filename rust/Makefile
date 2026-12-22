@@ -57,6 +57,11 @@ test-capi: build  ## run the C and C++ tests of the C ABI library
 
 .PHONY: dist publish
 dist:  ## create dist
+	# Cargo verifies the crates against each other through a local registry, named `-<hash>`. It reuses a copy
+	# unpacked and built earlier at the same version, as a restored CI cache holds, instead of the crates just
+	# packaged, so both are removed.
+	rm -rf $${CARGO_HOME:-$$HOME/.cargo}/registry/src/-*/gamma_lake*
+	cargo clean --package gamma_lake --package gamma_lake_capi
 	cargo publish --dry-run --allow-dirty
 
 publish:  ## publish to cargo
