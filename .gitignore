@@ -21,6 +21,9 @@ vcpkg_installed/
 target
 target-capi
 
+# Copied from rust/capi/include by hatch-rs
+gammalake/include/
+
 # Distribution / packaging
 .Python
 build/
