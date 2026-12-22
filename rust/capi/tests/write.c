@@ -203,10 +203,16 @@ static int has_entry(const char *base, const char *prefix) {
 
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu
 /* The same layout is asserted in src/ffi.rs. */
-_Static_assert(sizeof(GammaLakeAddOptions) == 40, "GammaLakeAddOptions layout");
+_Static_assert(sizeof(GammaLakeAddOptions) == 56, "GammaLakeAddOptions layout");
 _Static_assert(offsetof(GammaLakeAddOptions, reject_new_index_values) == 32,
                "GammaLakeAddOptions layout");
-_Static_assert(sizeof(GammaLakeOptions) == 120, "GammaLakeOptions layout");
+_Static_assert(offsetof(GammaLakeAddOptions, annotations) == 40, "GammaLakeAddOptions layout");
+_Static_assert(sizeof(GammaLakeOptions) == 128, "GammaLakeOptions layout");
+_Static_assert(offsetof(GammaLakeOptions, lock) == 120, "GammaLakeOptions layout");
+_Static_assert(sizeof(GammaLakeErrorInfo) == 96, "GammaLakeErrorInfo layout");
+_Static_assert(offsetof(GammaLakeErrorInfo, io_kind) == 32, "GammaLakeErrorInfo layout");
+_Static_assert(offsetof(GammaLakeErrorInfo, lock_error) == 88, "GammaLakeErrorInfo layout");
+_Static_assert(sizeof(GammaLakeLock) == 56, "GammaLakeLock layout");
 _Static_assert(offsetof(GammaLakeOptions, transaction_log_path) == 40, "GammaLakeOptions layout");
 _Static_assert(offsetof(GammaLakeOptions, compression) == 56, "GammaLakeOptions layout");
 _Static_assert(offsetof(GammaLakeOptions, target_file_size) == 64, "GammaLakeOptions layout");
@@ -345,6 +351,208 @@ static void test_validate(void) {
     gamma_lake_close(lake);
 }
 
+/* A lock that counts its calls, and fails to acquire while lock_fails is set. */
+static int lock_acquired, lock_released, lock_errors_freed, lock_context_freed, lock_fails;
+static int lock_context, lock_error_object;
+
+static void *lock_acquire(void *context, const char *target, void **guard) {
+    CHECK(context == &lock_context && target != NULL && *target != '\0');
+    if (lock_fails) {
+        return &lock_error_object;
+    }
+    lock_acquired++;
+    *guard = &lock_acquired;
+    return NULL;
+}
+
+static void *lock_release(void *context, void *guard) {
+    (void)context;
+    CHECK(guard == &lock_acquired);
+    lock_released++;
+    return NULL;
+}
+
+static const char *lock_error_message(void *context, void *error) {
+    (void)context;
+    CHECK(error == &lock_error_object);
+    return "the lock is busy";
+}
+
+static void lock_error_free(void *context, void *error) {
+    (void)context;
+    CHECK(error == &lock_error_object);
+    lock_errors_freed++;
+}
+
+static void lock_context_free(void *context) {
+    CHECK(context == &lock_context);
+    lock_context_freed++;
+}
+
+/* The string at row of a utf8 column of a batch. */
+static void utf8_value(const struct ArrowArray *column, int64_t row, char *out, size_t size) {
+    const int32_t *offsets = column->buffers[1];
+    const char *data = column->buffers[2];
+    int32_t start = offsets[column->offset + row], end = offsets[column->offset + row + 1];
+    CHECK((size_t)(end - start) < size);
+    memcpy(out, data + start, (size_t)(end - start));
+    out[end - start] = '\0';
+}
+
+/* The functions that language bindings use beyond reads and writes. */
+static void test_bindings(void) {
+    char base[1024];
+    make_temp_dir(base, sizeof(base), "gamma_lake_bindings");
+    GammaLakeLock lock = {sizeof(lock), &lock_context, lock_acquire, lock_release,
+                          lock_error_message, lock_error_free, lock_context_free};
+    GammaLakeOptions options;
+    memset(&options, 0, sizeof(options));
+    options.struct_size = sizeof(options);
+    options.lock = &lock;
+    struct ArrowSchema key_schema, *key_children[1] = {&key_schema};
+    struct ArrowSchema index_schema;
+    GammaLake *lake = NULL;
+    index_schema_init(&index_schema, &key_schema, key_children);
+    CHECK(gamma_lake_create_with_options(base, &options, &index_schema, &lake) == GAMMA_LAKE_OK);
+    CHECK(lock_acquired > 0 && lock_acquired == lock_released);
+
+    CHECK(strstr(gamma_lake_location(lake), "gamma_lake_bindings") != NULL);
+    CHECK(strcmp(gamma_lake_primary_sort_key(lake), "timestamp") == 0);
+    CHECK(gamma_lake_location(NULL) == NULL && gamma_lake_primary_sort_key(NULL) == NULL);
+
+    /* Annotations passed to add are written with the feature. */
+    const char *tags[] = {"raw"};
+    GammaLakeAnnotation note = {"f", NULL, "written with f", tags, 1};
+    GammaLakeAddOptions add = {sizeof(add), "me", GAMMA_LAKE_SIGNAL_FEATURE, GAMMA_LAKE_OVERLAP_COPY, NULL, 0, &note, 1};
+    Input in;
+    CHECK(gamma_lake_add(lake, input_init(&in, 1, "g", "f"), &add) == GAMMA_LAKE_OK);
+    CHECK(gamma_lake_add(lake, input_init(&in, 1, "g", "h"), NULL) == GAMMA_LAKE_OK);
+    struct ArrowArrayStream out;
+    int64_t nulls = 0;
+    const char *f[] = {"f"};
+    CHECK(gamma_lake_describe(lake, f, 1, &out) == GAMMA_LAKE_OK);
+    CHECK(drain(&out, &nulls) == 1);
+
+    /* Schemas. */
+    struct ArrowSchema schema;
+    CHECK(gamma_lake_feature_metadata_schema(lake, &schema) == GAMMA_LAKE_OK);
+    CHECK(schema.n_children > 0);
+    schema.release(&schema);
+    CHECK(gamma_lake_table_metadata_schema(lake, &schema) == GAMMA_LAKE_OK);
+    schema.release(&schema);
+    CHECK(gamma_lake_transaction_log_schema(lake, &schema) == GAMMA_LAKE_OK);
+    schema.release(&schema);
+    CHECK(gamma_lake_feature_metadata_schema(lake, NULL) == GAMMA_LAKE_ERR_INVALID_ARGUMENT);
+
+    /* resolve gives the rows that read_selected reads. */
+    CHECK(gamma_lake_resolve(lake, f, 1, NULL, 0, &out) == GAMMA_LAKE_OK);
+    struct ArrowArray batch;
+    CHECK(out.get_next(&out, &batch) == 0 && batch.length == 1 && batch.n_children == 4);
+    char name[64], table_addr[256], signal_type[64];
+    utf8_value(batch.children[0], 0, name, sizeof(name));
+    utf8_value(batch.children[1], 0, table_addr, sizeof(table_addr));
+    utf8_value(batch.children[2], 0, signal_type, sizeof(signal_type));
+    CHECK(strcmp(name, "f") == 0 && strcmp(signal_type, "feature") == 0);
+    batch.release(&batch);
+    out.release(&out);
+    int64_t versions[] = {0};
+    CHECK(gamma_lake_resolve_versions(lake, f, versions, 1, &out) == GAMMA_LAKE_OK);
+    CHECK(drain(&out, &nulls) == 1);
+    GammaLakeSelectedFeature selected = {name, table_addr, signal_type, NULL};
+    CHECK(gamma_lake_read_selected(lake, &selected, 1, NULL, &out) == GAMMA_LAKE_OK);
+    CHECK(drain(&out, &nulls) == N_ROWS && nulls == 0);
+    CHECK(gamma_lake_read_selected_schema(lake, &selected, 1, &schema) == GAMMA_LAKE_OK);
+    CHECK(schema.n_children == 2);
+    schema.release(&schema);
+    selected.table_addr = NULL;
+    CHECK(gamma_lake_read_selected(lake, &selected, 1, NULL, &out) == GAMMA_LAKE_ERR_INVALID_ARGUMENT);
+
+    /* Expressions and annotations of several features in one call. */
+    const char *roots[] = {"f"};
+    GammaLakeExpression expression = {"twice_f", "pl.col('f') * 2", roots, 1};
+    CHECK(gamma_lake_add_expressions(lake, &expression, 1, "me") == GAMMA_LAKE_OK);
+    CHECK(gamma_lake_latest_features(lake, &out) == GAMMA_LAKE_OK);
+    CHECK(drain(&out, &nulls) == 3);
+    GammaLakeAnnotation notes[] = {{"f", NULL, "f again", NULL, 0}, {"h", NULL, NULL, tags, 0}};
+    CHECK(gamma_lake_annotate_many(lake, notes, 2) == GAMMA_LAKE_OK);
+    notes[1].feature_name = NULL;
+    CHECK(gamma_lake_annotate_many(lake, notes, 2) == GAMMA_LAKE_ERR_INVALID_ARGUMENT);
+
+    /* f and h move into one table, after which they share it. */
+    const char *fh[] = {"f", "h"};
+    char *table = NULL;
+    CHECK(gamma_lake_consolidate(lake, fh, 2, &table) == GAMMA_LAKE_OK && table != NULL);
+    gamma_lake_string_free(table);
+    CHECK(gamma_lake_consolidate(lake, fh, 2, &table) == GAMMA_LAKE_OK && table == NULL);
+    CHECK(gamma_lake_consolidate(lake, fh, 2, NULL) == GAMMA_LAKE_ERR_INVALID_ARGUMENT);
+    gamma_lake_string_free(NULL);
+
+    /* Freshly written tables are in key order. */
+    CHECK(gamma_lake_sort_tables(lake, &out) == GAMMA_LAKE_OK);
+    CHECK(drain(&out, &nulls) == 0);
+    CHECK(gamma_lake_sort_tables(NULL, &out) == GAMMA_LAKE_ERR_INVALID_ARGUMENT);
+
+    /* Feature tables. A provider needs the codec of a DataFusion session. */
+    GammaLakeFeatureTable *feature_table = NULL;
+    CHECK(gamma_lake_feature_table(lake, fh, 2, NULL, 0, &feature_table) == GAMMA_LAKE_OK);
+    CHECK(gamma_lake_feature_table_schema(feature_table, &schema) == GAMMA_LAKE_OK);
+    CHECK(schema.n_children == 3);
+    schema.release(&schema);
+    CHECK(gamma_lake_feature_table_features(feature_table, &out) == GAMMA_LAKE_OK);
+    CHECK(drain(&out, &nulls) == 2);
+    void *provider = NULL;
+    CHECK(gamma_lake_feature_table_provider(feature_table, NULL, &provider) == GAMMA_LAKE_ERR_INVALID_ARGUMENT);
+    gamma_lake_feature_table_free(feature_table);
+    gamma_lake_table_provider_free(NULL);
+    CHECK(gamma_lake_feature_table(lake, f, 1, NULL, 0, NULL) == GAMMA_LAKE_ERR_INVALID_ARGUMENT);
+
+    /* Error details: an unsupported input, then a lock that fails. */
+    GammaLakeErrorInfo info;
+    memset(&info, 0, sizeof(info));
+    info.struct_size = sizeof(info);
+    CHECK(gamma_lake_add(lake, input_init(&in, 1, "tiM", "months"), NULL) == GAMMA_LAKE_ERR_UNSUPPORTED);
+    CHECK(gamma_lake_last_error_info(&info) == GAMMA_LAKE_OK);
+    CHECK(info.status == GAMMA_LAKE_ERR_UNSUPPORTED && info.cause_status == GAMMA_LAKE_ERR_UNSUPPORTED);
+    CHECK(strstr(info.message, "months") != NULL && strcmp(info.message, info.cause_message) == 0);
+    CHECK(info.phase == NULL && info.n_committed == 0 && info.table == NULL && info.lock_error == NULL);
+    CHECK(info.io_kind == GAMMA_LAKE_IO_NONE);
+    info.struct_size = 1;
+    CHECK(gamma_lake_last_error_info(&info) == GAMMA_LAKE_ERR_INVALID_ARGUMENT);
+    CHECK(gamma_lake_last_error_info(NULL) == GAMMA_LAKE_ERR_INVALID_ARGUMENT);
+    CHECK(strstr(gamma_lake_last_error(), "months") != NULL);
+    info.struct_size = sizeof(info);
+    lock_fails = 1;
+    int status = gamma_lake_add(lake, input_init(&in, 1, "g", "busy"), NULL);
+    CHECK(status == GAMMA_LAKE_ERR_LOCK || status == GAMMA_LAKE_ERR_WRITE);
+    CHECK(strstr(gamma_lake_last_error(), "the lock is busy") != NULL);
+    CHECK(gamma_lake_last_error_info(&info) == GAMMA_LAKE_OK);
+    CHECK(info.cause_status == GAMMA_LAKE_ERR_LOCK && info.lock_error == &lock_error_object);
+    lock_fails = 0;
+    CHECK(gamma_lake_index(lake, NULL, &out) == GAMMA_LAKE_OK);
+    CHECK(drain(&out, &nulls) == N_ROWS);
+    CHECK(lock_errors_freed > 0);
+
+    /* The unstable test counters. */
+    size_t live = gamma_lake_unstable_live_streams();
+    CHECK(gamma_lake_index(lake, NULL, &out) == GAMMA_LAKE_OK);
+    CHECK(gamma_lake_unstable_live_streams() == live + 1);
+    CHECK(drain(&out, &nulls) == N_ROWS && gamma_lake_unstable_live_streams() == live);
+    (void)gamma_lake_unstable_sorted_scans();
+    (void)gamma_lake_unstable_ordered_scan_fallbacks();
+
+    CHECK(lock_context_freed == 0);
+    gamma_lake_close(lake);
+    CHECK(lock_context_freed == 1);
+
+    /* The library owns the lock's context even when the call fails. */
+    lake = NULL;
+    lock_context_freed = 0;
+    options.compression = "nope";
+    CHECK(gamma_lake_open_with_options(base, &options, &lake) == GAMMA_LAKE_ERR_INVALID_ARGUMENT);
+    CHECK(lake == NULL && lock_context_freed == 1);
+    remove_tree(base);
+}
+
 int main(void) {
     CHECK(gamma_lake_abi_header_compatible());
 
@@ -371,7 +579,7 @@ int main(void) {
 
     /* Bad options and inputs fail before writing and still consume the stream. */
     GammaLakeAddOptions options = {sizeof(options), "me", GAMMA_LAKE_SIGNAL_TARGET,
-                                   GAMMA_LAKE_OVERLAP_COPY, "{\"window\": 5}", 0};
+                                   GAMMA_LAKE_OVERLAP_COPY, "{\"window\": 5}", 0, NULL, 0};
     GammaLakeAddOptions short_options = options;
     short_options.struct_size = 1;
     released = 0;
@@ -423,7 +631,7 @@ int main(void) {
 
     /* With reject_new_index_values, keys 4 to 6 fail because 6 is new; 3 to 5 are not. */
     GammaLakeAddOptions reject = {sizeof(reject), NULL, GAMMA_LAKE_SIGNAL_FEATURE,
-                                  GAMMA_LAKE_OVERLAP_COPY, NULL, 1};
+                                  GAMMA_LAKE_OVERLAP_COPY, NULL, 1, NULL, 0};
     CHECK(gamma_lake_add(lake, input_init(&in, 4, "g", "r"), &reject) ==
           GAMMA_LAKE_ERR_INVALID_ARGUMENT);
     CHECK(in.stream.release == NULL);
@@ -433,7 +641,7 @@ int main(void) {
 
     /* An as-of feature at keys 1 to 3 carries key 3 forward to keys 4 and 5. */
     GammaLakeAddOptions as_of = {sizeof(as_of), NULL, GAMMA_LAKE_SIGNAL_AS_OF,
-                                 GAMMA_LAKE_OVERLAP_COPY, "{\"strategy\": \"backward\"}", 0};
+                                 GAMMA_LAKE_OVERLAP_COPY, "{\"strategy\": \"backward\"}", 0, NULL, 0};
     int64_t before_as_of = now_micros();
     CHECK(gamma_lake_add(lake, input_init(&in, 1, "g", "a"), &as_of) == GAMMA_LAKE_OK);
     const char *as_of_names[] = {"a"};
@@ -458,6 +666,7 @@ int main(void) {
     remove_tree(base);
     test_options();
     test_validate();
+    test_bindings();
     printf("write ok\n");
     return 0;
 }
