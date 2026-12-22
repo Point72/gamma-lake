@@ -3,19 +3,26 @@
 
 use std::any::Any;
 use std::cell::RefCell;
-use std::ffi::{c_char, CStr, CString};
+use std::error::Error as StdError;
+use std::ffi::{c_char, c_void, CStr, CString};
+use std::io::ErrorKind;
 use std::mem::{offset_of, size_of};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
-use gamma_lake::arrow::array::{make_array, new_empty_array, ArrayData, ArrayRef};
+use gamma_lake::arrow::array::{make_array, new_empty_array, ArrayData, ArrayRef, StringArray};
 use gamma_lake::arrow::buffer::{BooleanBuffer, Buffer, NullBuffer};
 use gamma_lake::arrow::datatypes::{DataType, Schema, SchemaRef};
 use gamma_lake::arrow::error::ArrowError;
 use gamma_lake::arrow::ffi::{from_ffi, FFI_ArrowArray, FFI_ArrowSchema};
 use gamma_lake::arrow::ffi_stream::{ArrowArrayStreamReader, FFI_ArrowArrayStream};
 use gamma_lake::arrow::record_batch::{RecordBatch, RecordBatchReader};
-use gamma_lake::{AddOptions, Annotation, BatchStream, DeltaOptions, DeltaStore, Dnf, Error, Lake, LakeOptions, Op, OverlapMode, SignalType, Term};
+use gamma_lake::{
+    AddOptions, Annotation, BatchStream, DeltaOptions, DeltaStore, Dnf, Error, Expression, Lake, LakeOptions, Op, OverlapMode, SelectedFeature,
+    SignalType, Term,
+};
+
+use crate::lock::{take_lock, CallbackError, GammaLakeLock};
 
 /// Status codes returned by fallible functions.
 pub const GAMMA_LAKE_OK: i32 = 0;
@@ -36,6 +43,12 @@ pub const GAMMA_LAKE_ERR_CONFLICT: i32 = 11;
 /// The library was used before this process forked, so it cannot be used in the child.
 /// Only the process that first used it can, or a new one started with exec.
 pub const GAMMA_LAKE_ERR_FORKED: i32 = 12;
+/// A callback of the GammaLakeLock in GammaLakeOptions failed; GammaLakeErrorInfo.lock_error
+/// holds the error it returned.
+pub const GAMMA_LAKE_ERR_LOCK: i32 = 13;
+/// An object passed in from another library, such as the DataFusion extension codec of a
+/// session, comes from a version this library cannot use.
+pub const GAMMA_LAKE_ERR_VERSION: i32 = 14;
 /// A panic inside the library.
 pub const GAMMA_LAKE_ERR_INTERNAL: i32 = 99;
 
@@ -55,6 +68,39 @@ pub const GAMMA_LAKE_SIGNAL_SPARSE: i32 = 3;
 /// the existing one.
 pub const GAMMA_LAKE_OVERLAP_COPY: i32 = 0;
 pub const GAMMA_LAKE_OVERLAP_MERGE: i32 = 1;
+
+/// Kinds of I/O error (GammaLakeErrorInfo.io_kind). OTHER is an I/O error of any other kind.
+pub const GAMMA_LAKE_IO_NONE: i32 = 0;
+pub const GAMMA_LAKE_IO_OTHER: i32 = 1;
+pub const GAMMA_LAKE_IO_NOT_FOUND: i32 = 2;
+pub const GAMMA_LAKE_IO_PERMISSION_DENIED: i32 = 3;
+pub const GAMMA_LAKE_IO_ALREADY_EXISTS: i32 = 4;
+pub const GAMMA_LAKE_IO_CONNECTION_REFUSED: i32 = 5;
+pub const GAMMA_LAKE_IO_CONNECTION_RESET: i32 = 6;
+pub const GAMMA_LAKE_IO_CONNECTION_ABORTED: i32 = 7;
+pub const GAMMA_LAKE_IO_BROKEN_PIPE: i32 = 8;
+pub const GAMMA_LAKE_IO_INTERRUPTED: i32 = 9;
+pub const GAMMA_LAKE_IO_WOULD_BLOCK: i32 = 10;
+pub const GAMMA_LAKE_IO_TIMED_OUT: i32 = 11;
+pub const GAMMA_LAKE_IO_OUT_OF_MEMORY: i32 = 12;
+pub const GAMMA_LAKE_IO_IS_A_DIRECTORY: i32 = 13;
+pub const GAMMA_LAKE_IO_NOT_A_DIRECTORY: i32 = 14;
+
+const IO_KINDS: [(i32, ErrorKind); 13] = [
+    (GAMMA_LAKE_IO_NOT_FOUND, ErrorKind::NotFound),
+    (GAMMA_LAKE_IO_PERMISSION_DENIED, ErrorKind::PermissionDenied),
+    (GAMMA_LAKE_IO_ALREADY_EXISTS, ErrorKind::AlreadyExists),
+    (GAMMA_LAKE_IO_CONNECTION_REFUSED, ErrorKind::ConnectionRefused),
+    (GAMMA_LAKE_IO_CONNECTION_RESET, ErrorKind::ConnectionReset),
+    (GAMMA_LAKE_IO_CONNECTION_ABORTED, ErrorKind::ConnectionAborted),
+    (GAMMA_LAKE_IO_BROKEN_PIPE, ErrorKind::BrokenPipe),
+    (GAMMA_LAKE_IO_INTERRUPTED, ErrorKind::Interrupted),
+    (GAMMA_LAKE_IO_WOULD_BLOCK, ErrorKind::WouldBlock),
+    (GAMMA_LAKE_IO_TIMED_OUT, ErrorKind::TimedOut),
+    (GAMMA_LAKE_IO_OUT_OF_MEMORY, ErrorKind::OutOfMemory),
+    (GAMMA_LAKE_IO_IS_A_DIRECTORY, ErrorKind::IsADirectory),
+    (GAMMA_LAKE_IO_NOT_A_DIRECTORY, ErrorKind::NotADirectory),
+];
 
 /// Predicate operators (GammaLakeTerm.op).
 pub const GAMMA_LAKE_OP_EQ: i32 = 0;
@@ -82,7 +128,11 @@ const OPS: [(i32, Op); 10] = [
 ];
 
 /// Opaque handle to an open lake.
-pub struct GammaLake(Lake);
+pub struct GammaLake {
+    lake: Lake,
+    location: CString,
+    primary_sort_key: CString,
+}
 
 /// Moves `lake` into a handle for C callers, who close it with [`gamma_lake_close`].
 ///
@@ -90,7 +140,24 @@ pub struct GammaLake(Lake);
 /// this library: a cdylib that embeds this crate and a separately loaded `libgamma_lake_capi`
 /// are different copies, and neither accepts the other's handles.
 pub fn lake_into_handle(lake: Lake) -> *mut GammaLake {
-    Box::into_raw(Box::new(GammaLake(lake)))
+    Box::into_raw(Box::new(GammaLake {
+        location: c_string(lake.location()),
+        primary_sort_key: c_string(lake.primary_sort_key()),
+        lake,
+    }))
+}
+
+/// The comment and tags of one feature version, for gamma_lake_annotate_many and
+/// GammaLakeAddOptions. table_addr NULL selects the latest version. comment NULL keeps the
+/// stored comment; tags NULL (with n_tags 0) keeps the stored tags, while a non-NULL tags
+/// with n_tags 0 clears them.
+#[repr(C)]
+pub struct GammaLakeAnnotation {
+    pub feature_name: *const c_char,
+    pub table_addr: *const c_char,
+    pub comment: *const c_char,
+    pub tags: *const *const c_char,
+    pub n_tags: usize,
 }
 
 /// Options of gamma_lake_add. A NULL owner stores "missing_owner". A NULL feature_params
@@ -106,6 +173,11 @@ pub struct GammaLakeAddOptions {
     pub overlap_mode: i32,
     pub feature_params: *const c_char,
     pub reject_new_index_values: i32,
+    /// n_annotations comments and tags for the written versions, applied after the write as
+    /// gamma_lake_annotate_many applies them. Each names an input feature and has a NULL
+    /// table_addr.
+    pub annotations: *const GammaLakeAnnotation,
+    pub n_annotations: usize,
 }
 
 /// Options of gamma_lake_open_with_options and gamma_lake_create_with_options. NULL strings
@@ -145,6 +217,8 @@ pub struct GammaLakeOptions {
     /// to sort one batch fails the read. Parquet buffers, as-of and sparse feature tables,
     /// the feature metadata and output batches are held outside this limit.
     pub memory_limit: u64,
+    /// NULL, or a lock held around every commit to one table; see GammaLakeLock.
+    pub lock: *const GammaLakeLock,
 }
 
 /// Smallest `struct_size` accepted for each options struct: the end of its last field in ABI
@@ -187,13 +261,149 @@ pub struct GammaLakePredicate {
     pub n_conjunctions: usize,
 }
 
-thread_local! {
-    static LAST_ERROR: RefCell<CString> = RefCell::new(CString::default());
+/// Details of the last failed call on this thread, for callers that map errors to their own
+/// types; see gamma_lake_last_error_info. Strings are NULL where they do not apply. The
+/// cause is the error a write failed with for GAMMA_LAKE_ERR_WRITE, and the error itself
+/// otherwise; io_kind, table, feature, signal_type and lock_error describe the cause.
+#[repr(C)]
+pub struct GammaLakeErrorInfo {
+    pub struct_size: usize,
+    /// Status of the last call; GAMMA_LAKE_OK after a successful one.
+    pub status: i32,
+    /// Status of the cause.
+    pub cause_status: i32,
+    /// The library's description of the error, as gamma_lake_last_error gives it but without
+    /// the rewording for C callers of GAMMA_LAKE_ERR_FORKED. Never NULL.
+    pub message: *const c_char,
+    /// The description of the cause. Never NULL.
+    pub cause_message: *const c_char,
+    /// A GAMMA_LAKE_IO_* kind when the cause is an error of the store or query engine that
+    /// comes from an I/O error; GAMMA_LAKE_IO_NONE otherwise.
+    pub io_kind: i32,
+    /// GAMMA_LAKE_ERR_WRITE: the step that failed, and the n_committed tables that may hold
+    /// part of the write; none when the tables committed were restored.
+    pub phase: *const c_char,
+    pub committed: *const *const c_char,
+    pub n_committed: usize,
+    /// A cause of GAMMA_LAKE_ERR_CONFLICT: the table that another writer changed.
+    pub table: *const c_char,
+    /// A cause of GAMMA_LAKE_ERR_UNSUPPORTED about a stored feature: its name and signal
+    /// type.
+    pub feature: *const c_char,
+    pub signal_type: *const c_char,
+    /// A cause of GAMMA_LAKE_ERR_LOCK: the error object a GammaLakeLock callback returned.
+    /// The library still owns it.
+    pub lock_error: *mut c_void,
 }
 
-fn set_last_error(message: &str) {
-    let message = CString::new(message.replace('\0', "\\0")).expect("NULs were replaced");
-    LAST_ERROR.with(|e| *e.borrow_mut() = message);
+const ERROR_INFO_MIN_SIZE: usize = size_of::<GammaLakeErrorInfo>();
+
+/// What gamma_lake_last_error_info reports about a failed call.
+struct Detail {
+    cause_status: i32,
+    message: CString,
+    cause_message: CString,
+    io_kind: i32,
+    phase: Option<CString>,
+    /// Owns the strings `committed_ptrs` points to.
+    _committed: Vec<CString>,
+    committed_ptrs: Vec<*const c_char>,
+    table: Option<CString>,
+    feature: Option<CString>,
+    signal_type: Option<CString>,
+    lock_error: *mut c_void,
+    /// Keeps the lock error object alive.
+    _error: Error,
+}
+
+#[derive(Default)]
+struct LastError {
+    status: i32,
+    message: CString,
+    detail: Option<Detail>,
+}
+
+thread_local! {
+    static LAST_ERROR: RefCell<LastError> = RefCell::default();
+}
+
+pub(crate) fn c_string(value: &str) -> CString {
+    CString::new(value.replace('\0', "\\0")).expect("NULs were replaced")
+}
+
+pub(crate) fn set_last_error(status: i32, message: &str) {
+    let message = c_string(message);
+    LAST_ERROR.with(|e| {
+        *e.borrow_mut() = LastError {
+            status,
+            message,
+            detail: None,
+        }
+    });
+}
+
+/// Records `error` as the thread's last error and returns its status.
+fn set_error(error: Error) -> i32 {
+    let status = status(&error);
+    let message = c_string(&message(&error));
+    let detail = detail(error);
+    LAST_ERROR.with(|e| {
+        *e.borrow_mut() = LastError {
+            status,
+            message,
+            detail: Some(detail),
+        }
+    });
+    status
+}
+
+fn detail(error: Error) -> Detail {
+    let (phase, committed, cause) = match &error {
+        Error::Write { phase, committed, source } => (Some(c_string(phase)), committed.iter().map(|t| c_string(t)).collect(), source.as_ref()),
+        error => (None, Vec::<CString>::new(), error),
+    };
+    let (table, feature, signal_type) = match cause {
+        Error::Conflict { table } => (Some(c_string(table)), None, None),
+        Error::Unsupported { feature, signal_type } => (None, Some(c_string(feature)), Some(c_string(signal_type))),
+        _ => (None, None, None),
+    };
+    let io_kind = match cause {
+        Error::Store(e) => io_kind(e.as_ref()),
+        Error::DataFusion(e) => io_kind(e),
+        _ => GAMMA_LAKE_IO_NONE,
+    };
+    let lock_error = match cause {
+        Error::Lock { source, .. } => source.downcast_ref::<CallbackError>().map_or(std::ptr::null_mut(), CallbackError::raw),
+        _ => std::ptr::null_mut(),
+    };
+    Detail {
+        cause_status: status(cause),
+        message: c_string(&error.to_string()),
+        cause_message: c_string(&cause.to_string()),
+        io_kind,
+        phase,
+        committed_ptrs: committed.iter().map(|t| t.as_ptr()).collect(),
+        _committed: committed,
+        table,
+        feature,
+        signal_type,
+        lock_error,
+        _error: error,
+    }
+}
+
+/// The GAMMA_LAKE_IO_* kind of the first I/O error in the chain from `error`.
+fn io_kind(mut error: &(dyn StdError + 'static)) -> i32 {
+    loop {
+        if let Some(io) = error.downcast_ref::<std::io::Error>() {
+            let kind = io.kind();
+            return IO_KINDS.iter().find(|(_, k)| *k == kind).map_or(GAMMA_LAKE_IO_OTHER, |(code, _)| *code);
+        }
+        match error.source() {
+            Some(source) => error = source,
+            None => return GAMMA_LAKE_IO_NONE,
+        }
+    }
 }
 
 fn status(error: &Error) -> i32 {
@@ -208,8 +418,8 @@ fn status(error: &Error) -> i32 {
         Error::InvalidArgument(_) => GAMMA_LAKE_ERR_INVALID_ARGUMENT,
         Error::Integrity { .. } => GAMMA_LAKE_ERR_INTEGRITY,
         Error::Forked => GAMMA_LAKE_ERR_FORKED,
-        // Lakes opened through the C ABI have no `LakeOptions::lock`.
-        Error::Lock { .. } | Error::Store(_) | Error::DataFusion(_) | Error::Arrow(_) => GAMMA_LAKE_ERR_ENGINE,
+        Error::Lock { .. } => GAMMA_LAKE_ERR_LOCK,
+        Error::Store(_) | Error::DataFusion(_) | Error::Arrow(_) => GAMMA_LAKE_ERR_ENGINE,
         _ => GAMMA_LAKE_ERR_ENGINE,
     }
 }
@@ -232,24 +442,21 @@ fn op(value: i32) -> Result<Op, Error> {
 }
 
 /// Runs `body`, recording any error or panic as the thread's last error.
-fn guard(body: impl FnOnce() -> Result<(), Error>) -> i32 {
+pub(crate) fn guard(body: impl FnOnce() -> Result<(), Error>) -> i32 {
     match catch_unwind(AssertUnwindSafe(body)) {
         Ok(Ok(())) => {
-            set_last_error("");
+            set_last_error(GAMMA_LAKE_OK, "");
             GAMMA_LAKE_OK
         }
-        Ok(Err(e)) => {
-            set_last_error(&message(&e));
-            status(&e)
-        }
+        Ok(Err(e)) => set_error(e),
         Err(payload) => {
-            set_last_error(&format!("internal error: {}", panic_message(payload.as_ref())));
+            set_last_error(GAMMA_LAKE_ERR_INTERNAL, &format!("internal error: {}", panic_message(payload.as_ref())));
             GAMMA_LAKE_ERR_INTERNAL
         }
     }
 }
 
-fn panic_message(payload: &(dyn Any + Send)) -> String {
+pub(crate) fn panic_message(payload: &(dyn Any + Send)) -> String {
     payload
         .downcast_ref::<&str>()
         .map(|s| s.to_string())
@@ -257,18 +464,18 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
         .unwrap_or_else(|| "unknown panic".into())
 }
 
-fn invalid(message: &str) -> Error {
+pub(crate) fn invalid(message: &str) -> Error {
     Error::InvalidArgument(message.into())
 }
 
-unsafe fn string<'a>(ptr: *const c_char, what: &str) -> Result<&'a str, Error> {
+pub(crate) unsafe fn string<'a>(ptr: *const c_char, what: &str) -> Result<&'a str, Error> {
     if ptr.is_null() {
         return Err(invalid(&format!("{what} is NULL")));
     }
     CStr::from_ptr(ptr).to_str().map_err(|_| invalid(&format!("{what} is not valid UTF-8")))
 }
 
-unsafe fn strings<'a>(ptr: *const *const c_char, n: usize, what: &str) -> Result<Vec<&'a str>, Error> {
+pub(crate) unsafe fn strings<'a>(ptr: *const *const c_char, n: usize, what: &str) -> Result<Vec<&'a str>, Error> {
     if n == 0 {
         return Ok(vec![]);
     }
@@ -282,7 +489,7 @@ unsafe fn strings<'a>(ptr: *const *const c_char, n: usize, what: &str) -> Result
         .collect()
 }
 
-unsafe fn slice<'a, T>(ptr: *const T, n: usize, what: &str) -> Result<&'a [T], Error> {
+pub(crate) unsafe fn slice<'a, T>(ptr: *const T, n: usize, what: &str) -> Result<&'a [T], Error> {
     if n == 0 {
         return Ok(&[]);
     }
@@ -373,8 +580,8 @@ unsafe fn dnf(predicate: *const GammaLakePredicate, literals: Vec<Vec<Literals>>
     Ok(Dnf(out))
 }
 
-unsafe fn lake_ref<'a>(lake: *const GammaLake) -> Result<&'a Lake, Error> {
-    lake.as_ref().map(|l| &l.0).ok_or_else(|| invalid("lake is NULL"))
+pub(crate) unsafe fn lake_ref<'a>(lake: *const GammaLake) -> Result<&'a Lake, Error> {
+    lake.as_ref().map(|l| &l.lake).ok_or_else(|| invalid("lake is NULL"))
 }
 
 /// A reader whose panics become errors, since arrow calls `next` from the exported stream's
@@ -405,7 +612,7 @@ impl<R: RecordBatchReader> RecordBatchReader for CatchUnwind<R> {
     }
 }
 
-unsafe fn export(reader: impl RecordBatchReader + Send + 'static, out: *mut FFI_ArrowArrayStream) {
+pub(crate) unsafe fn export(reader: impl RecordBatchReader + Send + 'static, out: *mut FFI_ArrowArrayStream) {
     std::ptr::write(out, FFI_ArrowArrayStream::new(Box::new(CatchUnwind { reader, panicked: false })));
 }
 
@@ -432,7 +639,63 @@ unsafe fn stream_call(
 /// Never NULL. Valid until the next gamma_lake_* call on the same thread.
 #[no_mangle]
 pub extern "C" fn gamma_lake_last_error() -> *const c_char {
-    LAST_ERROR.with(|e| e.borrow().as_ptr())
+    LAST_ERROR.with(|e| e.borrow().message.as_ptr())
+}
+
+/// Writes the details of the last call on this thread to *out, whose struct_size the caller
+/// sets. Its pointers are valid until the next gamma_lake_* call on the same thread, other
+/// than gamma_lake_last_error and gamma_lake_last_error_info. Returns
+/// GAMMA_LAKE_ERR_INVALID_ARGUMENT, without changing the last error, if out is NULL or its
+/// struct_size too small.
+#[no_mangle]
+pub unsafe extern "C" fn gamma_lake_last_error_info(out: *mut GammaLakeErrorInfo) -> i32 {
+    if out.is_null() || std::ptr::read_unaligned(out.cast::<usize>()) < ERROR_INFO_MIN_SIZE {
+        return GAMMA_LAKE_ERR_INVALID_ARGUMENT;
+    }
+    let size = std::ptr::read_unaligned(out.cast::<usize>());
+    let optional = |s: &Option<CString>| s.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
+    let info = LAST_ERROR.with(|e| {
+        let e = e.borrow();
+        let message = e.message.as_ptr();
+        match &e.detail {
+            None => GammaLakeErrorInfo {
+                struct_size: size,
+                status: e.status,
+                cause_status: e.status,
+                message,
+                cause_message: message,
+                io_kind: GAMMA_LAKE_IO_NONE,
+                phase: std::ptr::null(),
+                committed: std::ptr::null(),
+                n_committed: 0,
+                table: std::ptr::null(),
+                feature: std::ptr::null(),
+                signal_type: std::ptr::null(),
+                lock_error: std::ptr::null_mut(),
+            },
+            Some(d) => GammaLakeErrorInfo {
+                struct_size: size,
+                status: e.status,
+                cause_status: d.cause_status,
+                message: d.message.as_ptr(),
+                cause_message: d.cause_message.as_ptr(),
+                io_kind: d.io_kind,
+                phase: optional(&d.phase),
+                committed: d.committed_ptrs.as_ptr(),
+                n_committed: d.committed_ptrs.len(),
+                table: optional(&d.table),
+                feature: optional(&d.feature),
+                signal_type: optional(&d.signal_type),
+                lock_error: d.lock_error,
+            },
+        }
+    });
+    std::ptr::copy_nonoverlapping(
+        (&info as *const GammaLakeErrorInfo).cast::<u8>(),
+        out.cast::<u8>(),
+        size.min(size_of::<GammaLakeErrorInfo>()),
+    );
+    GAMMA_LAKE_OK
 }
 
 /// Opens the lake rooted at base_path: a local directory, or a file://, s3://, az://, abfss://
@@ -504,6 +767,8 @@ unsafe fn lake_options(options: *const GammaLakeOptions) -> Result<(LakeOptions,
     let Some(o) = read_versioned(options, OPTIONS_MIN_SIZE)? else {
         return Ok((out, delta));
     };
+    // Taken first, so that the library owns the lock's context whether or not the rest is valid.
+    out.lock = take_lock(o.lock)?;
     for (field, ptr, what) in [
         (&mut out.primary_sort_key, o.primary_sort_key, "options.primary_sort_key"),
         (&mut out.index_path, o.index_path, "options.index_path"),
@@ -578,7 +843,34 @@ unsafe fn add_options(options: *const GammaLakeAddOptions) -> Result<AddOptions,
         out.feature_params = Some(string(o.feature_params, "options.feature_params")?.to_string());
     }
     out.allow_new_index_values = o.reject_new_index_values == 0;
+    out.annotations = annotations(o.annotations, o.n_annotations, "options.annotations")?;
     Ok(out)
+}
+
+unsafe fn annotations(ptr: *const GammaLakeAnnotation, n: usize, what: &str) -> Result<Vec<Annotation>, Error> {
+    let optional = |ptr: *const c_char, what: &str| (!ptr.is_null()).then(|| string(ptr, what).map(str::to_string)).transpose();
+    slice(ptr, n, what)?
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            let tags = if a.tags.is_null() && a.n_tags == 0 {
+                None
+            } else {
+                Some(
+                    strings(a.tags, a.n_tags, &format!("{what}[{i}].tags"))?
+                        .into_iter()
+                        .map(str::to_string)
+                        .collect(),
+                )
+            };
+            Ok(Annotation {
+                feature_name: string(a.feature_name, &format!("{what}[{i}].feature_name"))?.to_string(),
+                table_addr: optional(a.table_addr, &format!("{what}[{i}].table_addr"))?,
+                comment: optional(a.comment, &format!("{what}[{i}].comment"))?,
+                tags,
+            })
+        })
+        .collect()
 }
 
 /// Creates the metadata and index tables of a lake at base_path, or opens it if they exist.
@@ -618,7 +910,7 @@ pub unsafe extern "C" fn gamma_lake_create_with_options(
 }
 
 /// Moves the caller's schema in, leaving it released.
-unsafe fn take_schema(schema: *mut FFI_ArrowSchema) -> Option<FFI_ArrowSchema> {
+pub(crate) unsafe fn take_schema(schema: *mut FFI_ArrowSchema) -> Option<FFI_ArrowSchema> {
     (!schema.is_null() && (*schema).release.is_some()).then(|| FFI_ArrowSchema::from_raw(schema))
 }
 
@@ -872,6 +1164,261 @@ pub unsafe extern "C" fn gamma_lake_describe(
     })
 }
 
+/// Shared shape of the schema-returning entry points.
+unsafe fn schema_call(lake: *const GammaLake, out: *mut FFI_ArrowSchema, body: impl FnOnce(&Lake) -> Result<SchemaRef, Error>) -> i32 {
+    guard(|| {
+        if out.is_null() {
+            return Err(invalid("out is NULL"));
+        }
+        let schema = FFI_ArrowSchema::try_from(body(lake_ref(lake)?)?.as_ref())?;
+        std::ptr::write(out, schema);
+        Ok(())
+    })
+}
+
+/// Where the lake's tables are: a local directory or URL. NULL for a NULL lake. Valid until
+/// the lake is closed.
+#[no_mangle]
+pub unsafe extern "C" fn gamma_lake_location(lake: *const GammaLake) -> *const c_char {
+    lake.as_ref().map_or(std::ptr::null(), |l| l.location.as_ptr())
+}
+
+/// The lake's primary sort key. NULL for a NULL lake. Valid until the lake is closed.
+#[no_mangle]
+pub unsafe extern "C" fn gamma_lake_primary_sort_key(lake: *const GammaLake) -> *const c_char {
+    lake.as_ref().map_or(std::ptr::null(), |l| l.primary_sort_key.as_ptr())
+}
+
+/// Writes the schema of the feature metadata table to *out. The caller releases it.
+#[no_mangle]
+pub unsafe extern "C" fn gamma_lake_feature_metadata_schema(lake: *const GammaLake, out: *mut FFI_ArrowSchema) -> i32 {
+    schema_call(lake, out, Lake::feature_metadata_schema)
+}
+
+/// Writes the schema of the table metadata table to *out. The caller releases it.
+#[no_mangle]
+pub unsafe extern "C" fn gamma_lake_table_metadata_schema(lake: *const GammaLake, out: *mut FFI_ArrowSchema) -> i32 {
+    schema_call(lake, out, Lake::table_metadata_schema)
+}
+
+/// Writes the schema of the transaction log, as gamma_lake_transaction_log returns it, to
+/// *out. The caller releases it.
+#[no_mangle]
+pub unsafe extern "C" fn gamma_lake_transaction_log_schema(lake: *const GammaLake, out: *mut FFI_ArrowSchema) -> i32 {
+    schema_call(lake, out, Lake::transaction_log_schema)
+}
+
+/// One feature metadata row that gamma_lake_read_selected reads: a feature version stored in
+/// table_addr. feature_params may be NULL; signal_type is as in the feature metadata, such
+/// as "feature" or "as_of_feature".
+#[repr(C)]
+pub struct GammaLakeSelectedFeature {
+    pub name: *const c_char,
+    pub table_addr: *const c_char,
+    pub signal_type: *const c_char,
+    pub feature_params: *const c_char,
+}
+
+unsafe fn selected(ptr: *const GammaLakeSelectedFeature, n: usize) -> Result<Vec<SelectedFeature>, Error> {
+    slice(ptr, n, "features")?
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let field = |ptr, what| string(ptr, &format!("features[{i}].{what}")).map(str::to_string);
+            Ok(SelectedFeature {
+                name: field(f.name, "name")?,
+                table_addr: field(f.table_addr, "table_addr")?,
+                signal_type: field(f.signal_type, "signal_type")?,
+                feature_params: (!f.feature_params.is_null())
+                    .then(|| field(f.feature_params, "feature_params"))
+                    .transpose()?,
+            })
+        })
+        .collect()
+}
+
+/// The selected features as one batch with columns name, table_addr, signal_type and
+/// feature_params (null when unset).
+fn selected_stream(features: Vec<SelectedFeature>) -> Result<BatchStream, Error> {
+    let column = |f: fn(&SelectedFeature) -> Option<&str>| -> ArrayRef { Arc::new(features.iter().map(f).collect::<StringArray>()) };
+    let batch = RecordBatch::try_from_iter([
+        ("name", column(|f| Some(&f.name))),
+        ("table_addr", column(|f| Some(&f.table_addr))),
+        ("signal_type", column(|f| Some(&f.signal_type))),
+        ("feature_params", column(|f| f.feature_params.as_deref())),
+    ])?;
+    Ok(BatchStream::from_batches(batch.schema(), vec![batch]))
+}
+
+/// The feature metadata rows gamma_lake_read reads for the same features and targets, in
+/// output order, as columns name, table_addr, signal_type and feature_params (null when
+/// unset).
+#[no_mangle]
+pub unsafe extern "C" fn gamma_lake_resolve(
+    lake: *const GammaLake,
+    features: *const *const c_char,
+    n_features: usize,
+    targets: *const *const c_char,
+    n_targets: usize,
+    out: *mut FFI_ArrowArrayStream,
+) -> i32 {
+    stream_call(lake, std::ptr::null(), out, |l, _| {
+        let features = strings(features, n_features, "features")?;
+        let targets = strings(targets, n_targets, "targets")?;
+        selected_stream(l.resolve_latest(&features, &targets)?)
+    })
+}
+
+/// The feature metadata row of each of the n features at the version at the same index of
+/// versions, in order, as gamma_lake_resolve returns rows.
+#[no_mangle]
+pub unsafe extern "C" fn gamma_lake_resolve_versions(
+    lake: *const GammaLake,
+    features: *const *const c_char,
+    versions: *const i64,
+    n: usize,
+    out: *mut FFI_ArrowArrayStream,
+) -> i32 {
+    stream_call(lake, std::ptr::null(), out, |l, _| {
+        let features = strings(features, n, "features")?;
+        let versions = slice(versions, n, "versions")?;
+        let pairs: Vec<(&str, i64)> = features.into_iter().zip(versions.iter().copied()).collect();
+        selected_stream(l.resolve_versions(&pairs)?)
+    })
+}
+
+/// Reads the n feature versions that features describe, aligned to the index rows matching
+/// predicate, as gamma_lake_read reads the versions it resolves.
+#[no_mangle]
+pub unsafe extern "C" fn gamma_lake_read_selected(
+    lake: *const GammaLake,
+    features: *const GammaLakeSelectedFeature,
+    n: usize,
+    predicate: *const GammaLakePredicate,
+    out: *mut FFI_ArrowArrayStream,
+) -> i32 {
+    stream_call(lake, predicate, out, |l, d| l.read_selected(&selected(features, n)?, d))
+}
+
+/// Writes the schema of what gamma_lake_read_selected returns for features to *out. The
+/// caller releases it.
+#[no_mangle]
+pub unsafe extern "C" fn gamma_lake_read_selected_schema(
+    lake: *const GammaLake,
+    features: *const GammaLakeSelectedFeature,
+    n: usize,
+    out: *mut FFI_ArrowSchema,
+) -> i32 {
+    schema_call(lake, out, |l| l.read_selected_schema(&selected(features, n)?))
+}
+
+/// A runtime-computed feature: a Polars expression, stored as text, over the features in
+/// roots.
+#[repr(C)]
+pub struct GammaLakeExpression {
+    pub name: *const c_char,
+    pub expression: *const c_char,
+    pub roots: *const *const c_char,
+    pub n_roots: usize,
+}
+
+/// Registers n runtime-computed features with owner (NULL for "missing_owner"). The library
+/// stores the expressions and never evaluates them.
+#[no_mangle]
+pub unsafe extern "C" fn gamma_lake_add_expressions(
+    lake: *const GammaLake,
+    expressions: *const GammaLakeExpression,
+    n: usize,
+    owner: *const c_char,
+) -> i32 {
+    guard(|| {
+        let expressions = slice(expressions, n, "expressions")?
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                Ok(Expression {
+                    name: string(e.name, &format!("expressions[{i}].name"))?.to_string(),
+                    expression: string(e.expression, &format!("expressions[{i}].expression"))?.to_string(),
+                    roots: strings(e.roots, e.n_roots, &format!("expressions[{i}].roots"))?
+                        .into_iter()
+                        .map(str::to_string)
+                        .collect(),
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        let owner = if owner.is_null() { "missing_owner" } else { string(owner, "owner")? };
+        lake_ref(lake)?.add_expressions(&expressions, owner)
+    })
+}
+
+/// Moves the latest versions of the n features into one new table. On success *out receives
+/// its address, to free with gamma_lake_string_free, or NULL when they already share one.
+#[no_mangle]
+pub unsafe extern "C" fn gamma_lake_consolidate(lake: *const GammaLake, features: *const *const c_char, n: usize, out: *mut *mut c_char) -> i32 {
+    guard(|| {
+        if out.is_null() {
+            return Err(invalid("out is NULL"));
+        }
+        let table = lake_ref(lake)?.consolidate(&strings(features, n, "features")?)?;
+        *out = table.map_or(std::ptr::null_mut(), |t| c_string(&t).into_raw());
+        Ok(())
+    })
+}
+
+/// Frees a string returned by this library. NULL is ignored.
+#[no_mangle]
+pub unsafe extern "C" fn gamma_lake_string_free(string: *mut c_char) {
+    if !string.is_null() {
+        drop(CString::from_raw(string));
+    }
+}
+
+/// Rewrites the index and each table of dense features or targets whose rows a scan in key
+/// order does not return in key order, so that reads need not sort them, and writes the
+/// addresses of the tables rewritten to *out as one column, table_addr. Each table is
+/// rewritten in one commit that changes no values. Like restore, this is not atomic across
+/// tables: GAMMA_LAKE_ERR_WRITE means it failed after rewriting some tables, which
+/// gamma_lake_last_error names. Other writers must not run at the same time.
+#[no_mangle]
+pub unsafe extern "C" fn gamma_lake_sort_tables(lake: *const GammaLake, out: *mut FFI_ArrowArrayStream) -> i32 {
+    stream_call(lake, std::ptr::null(), out, |l, _| {
+        let addrs: ArrayRef = Arc::new(StringArray::from(l.sort_tables()?));
+        let batch = RecordBatch::try_from_iter([("table_addr", addrs)])?;
+        Ok(BatchStream::from_batches(batch.schema(), vec![batch]))
+    })
+}
+
+/// Sets the comments and tags of n feature versions in one write, as gamma_lake_annotate
+/// sets those of one.
+#[no_mangle]
+pub unsafe extern "C" fn gamma_lake_annotate_many(lake: *const GammaLake, annotations: *const GammaLakeAnnotation, n: usize) -> i32 {
+    guard(|| {
+        let annotations = self::annotations(annotations, n, "annotations")?;
+        lake_ref(lake)?.annotate(&annotations)
+    })
+}
+
+/// Unstable, for gamma-lake's own tests: the number of streams this library returned that
+/// are not released yet. It may change or go away in any release.
+#[no_mangle]
+pub extern "C" fn gamma_lake_unstable_live_streams() -> usize {
+    gamma_lake::live_streams()
+}
+
+/// Unstable, for gamma-lake's own tests: the number of table scans sorted because their rows
+/// arrived out of key order. It may change or go away in any release.
+#[no_mangle]
+pub extern "C" fn gamma_lake_unstable_sorted_scans() -> usize {
+    gamma_lake::sorted_scans()
+}
+
+/// Unstable, for gamma-lake's own tests: the number of ordered scans of Delta tables that
+/// did not read files in key order. It may change or go away in any release.
+#[no_mangle]
+pub extern "C" fn gamma_lake_unstable_ordered_scan_fallbacks() -> usize {
+    gamma_lake::ordered_scan_fallbacks()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -892,6 +1439,10 @@ mod tests {
             ("GAMMA_LAKE_ERR_WRITE", GAMMA_LAKE_ERR_WRITE),
             ("GAMMA_LAKE_ERR_CONFLICT", GAMMA_LAKE_ERR_CONFLICT),
             ("GAMMA_LAKE_ERR_FORKED", GAMMA_LAKE_ERR_FORKED),
+            ("GAMMA_LAKE_ERR_LOCK", GAMMA_LAKE_ERR_LOCK),
+            ("GAMMA_LAKE_ERR_VERSION", GAMMA_LAKE_ERR_VERSION),
+            ("GAMMA_LAKE_IO_NONE", GAMMA_LAKE_IO_NONE),
+            ("GAMMA_LAKE_IO_OTHER", GAMMA_LAKE_IO_OTHER),
             ("GAMMA_LAKE_ERR_INTERNAL", GAMMA_LAKE_ERR_INTERNAL),
             ("GAMMA_LAKE_SIGNAL_FEATURE", GAMMA_LAKE_SIGNAL_FEATURE),
             ("GAMMA_LAKE_SIGNAL_TARGET", GAMMA_LAKE_SIGNAL_TARGET),
@@ -920,10 +1471,16 @@ mod tests {
     #[cfg(target_pointer_width = "64")]
     fn options_layout_matches_the_header() {
         // The same values are asserted with _Static_assert in tests/write.c.
-        assert_eq!(size_of::<GammaLakeAddOptions>(), 40);
+        assert_eq!(size_of::<GammaLakeAddOptions>(), 56);
         assert_eq!(offset_of!(GammaLakeAddOptions, reject_new_index_values), 32);
+        assert_eq!(offset_of!(GammaLakeAddOptions, annotations), 40);
         assert_eq!(ADD_OPTIONS_MIN_SIZE, 36);
-        assert_eq!(size_of::<GammaLakeOptions>(), 120);
+        assert_eq!(size_of::<GammaLakeOptions>(), 128);
+        assert_eq!(offset_of!(GammaLakeOptions, lock), 120);
+        assert_eq!(size_of::<GammaLakeErrorInfo>(), 96);
+        assert_eq!(offset_of!(GammaLakeErrorInfo, io_kind), 32);
+        assert_eq!(offset_of!(GammaLakeErrorInfo, lock_error), 88);
+        assert_eq!(size_of::<GammaLakeLock>(), 56);
         assert_eq!(OPTIONS_MIN_SIZE, 120);
         assert_eq!(offset_of!(GammaLakeOptions, transaction_log_path), 40);
         assert_eq!(offset_of!(GammaLakeOptions, compression), 56);
@@ -956,6 +1513,7 @@ mod tests {
             storage_option_values: option_values.as_ptr(),
             n_storage_options: 2,
             memory_limit: 1 << 20,
+            lock: std::ptr::null(),
         };
         let (got, delta) = unsafe { lake_options(&o) }.unwrap();
         assert_eq!(got.memory_limit, Some(1 << 20));
@@ -1054,6 +1612,43 @@ mod tests {
         assert_eq!(unsafe { (stream.get_next.unwrap())(&mut stream, &mut batch) }, 0);
         assert!(batch.is_released());
         unsafe { (stream.release.unwrap())(&mut stream) };
+    }
+
+    #[test]
+    fn error_details_describe_the_cause() {
+        let io = |kind| Error::Store(Box::new(std::io::Error::new(kind, "io")));
+        assert_eq!(detail(io(ErrorKind::NotFound)).io_kind, GAMMA_LAKE_IO_NOT_FOUND);
+        assert_eq!(detail(io(ErrorKind::UnexpectedEof)).io_kind, GAMMA_LAKE_IO_OTHER);
+        assert_eq!(detail(invalid("x")).io_kind, GAMMA_LAKE_IO_NONE);
+
+        let write = Error::Write {
+            phase: "writing table t".into(),
+            committed: vec!["index".into(), "t".into()],
+            source: Box::new(Error::Conflict { table: "t".into() }),
+        };
+        let message = write.to_string();
+        assert_eq!(set_error(write), GAMMA_LAKE_ERR_WRITE);
+        let mut info: GammaLakeErrorInfo = unsafe { std::mem::zeroed() };
+        info.struct_size = size_of::<GammaLakeErrorInfo>();
+        assert_eq!(unsafe { gamma_lake_last_error_info(&mut info) }, GAMMA_LAKE_OK);
+        let text = |ptr: *const c_char| unsafe { CStr::from_ptr(ptr) }.to_str().unwrap().to_string();
+        assert_eq!((info.status, info.cause_status), (GAMMA_LAKE_ERR_WRITE, GAMMA_LAKE_ERR_CONFLICT));
+        assert_eq!(text(info.message), message);
+        assert_eq!(text(info.phase), "writing table t");
+        assert_eq!(text(info.table), "t");
+        let committed: Vec<String> = unsafe { std::slice::from_raw_parts(info.committed, info.n_committed) }
+            .iter()
+            .map(|t| text(*t))
+            .collect();
+        assert_eq!(committed, ["index", "t"]);
+
+        set_error(Error::Unsupported {
+            feature: "f".into(),
+            signal_type: "s".into(),
+        });
+        assert_eq!(unsafe { gamma_lake_last_error_info(&mut info) }, GAMMA_LAKE_OK);
+        assert_eq!((text(info.feature), text(info.signal_type)), ("f".to_string(), "s".to_string()));
+        assert!(info.phase.is_null() && info.n_committed == 0);
     }
 
     #[test]

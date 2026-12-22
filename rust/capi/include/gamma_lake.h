@@ -141,6 +141,18 @@ struct ArrowArrayStream {
 #define GAMMA_LAKE_ERR_FORKED 12
 
 /**
+ * A callback of the GammaLakeLock in GammaLakeOptions failed; GammaLakeErrorInfo.lock_error
+ * holds the error it returned.
+ */
+#define GAMMA_LAKE_ERR_LOCK 13
+
+/**
+ * An object passed in from another library, such as the DataFusion extension codec of a
+ * session, comes from a version this library cannot use.
+ */
+#define GAMMA_LAKE_ERR_VERSION 14
+
+/**
  * A panic inside the library.
  */
 #define GAMMA_LAKE_ERR_INTERNAL 99
@@ -172,6 +184,39 @@ struct ArrowArrayStream {
 #define GAMMA_LAKE_OVERLAP_MERGE 1
 
 /**
+ * Kinds of I/O error (GammaLakeErrorInfo.io_kind). OTHER is an I/O error of any other kind.
+ */
+#define GAMMA_LAKE_IO_NONE 0
+
+#define GAMMA_LAKE_IO_OTHER 1
+
+#define GAMMA_LAKE_IO_NOT_FOUND 2
+
+#define GAMMA_LAKE_IO_PERMISSION_DENIED 3
+
+#define GAMMA_LAKE_IO_ALREADY_EXISTS 4
+
+#define GAMMA_LAKE_IO_CONNECTION_REFUSED 5
+
+#define GAMMA_LAKE_IO_CONNECTION_RESET 6
+
+#define GAMMA_LAKE_IO_CONNECTION_ABORTED 7
+
+#define GAMMA_LAKE_IO_BROKEN_PIPE 8
+
+#define GAMMA_LAKE_IO_INTERRUPTED 9
+
+#define GAMMA_LAKE_IO_WOULD_BLOCK 10
+
+#define GAMMA_LAKE_IO_TIMED_OUT 11
+
+#define GAMMA_LAKE_IO_OUT_OF_MEMORY 12
+
+#define GAMMA_LAKE_IO_IS_A_DIRECTORY 13
+
+#define GAMMA_LAKE_IO_NOT_A_DIRECTORY 14
+
+/**
  * Predicate operators (GammaLakeTerm.op).
  */
 #define GAMMA_LAKE_OP_EQ 0
@@ -198,6 +243,93 @@ struct ArrowArrayStream {
  * Opaque handle to an open lake.
  */
 typedef struct GammaLake GammaLake;
+
+/**
+ * Opaque handle to the latest versions of some features and targets of a lake as a
+ * DataFusion table; see gamma_lake_feature_table.
+ */
+typedef struct GammaLakeFeatureTable GammaLakeFeatureTable;
+
+/**
+ * Details of the last failed call on this thread, for callers that map errors to their own
+ * types; see gamma_lake_last_error_info. Strings are NULL where they do not apply. The
+ * cause is the error a write failed with for GAMMA_LAKE_ERR_WRITE, and the error itself
+ * otherwise; io_kind, table, feature, signal_type and lock_error describe the cause.
+ */
+typedef struct GammaLakeErrorInfo {
+  size_t struct_size;
+  /**
+   * Status of the last call; GAMMA_LAKE_OK after a successful one.
+   */
+  int32_t status;
+  /**
+   * Status of the cause.
+   */
+  int32_t cause_status;
+  /**
+   * The library's description of the error, as gamma_lake_last_error gives it but without
+   * the rewording for C callers of GAMMA_LAKE_ERR_FORKED. Never NULL.
+   */
+  const char *message;
+  /**
+   * The description of the cause. Never NULL.
+   */
+  const char *cause_message;
+  /**
+   * A GAMMA_LAKE_IO_* kind when the cause is an error of the store or query engine that
+   * comes from an I/O error; GAMMA_LAKE_IO_NONE otherwise.
+   */
+  int32_t io_kind;
+  /**
+   * GAMMA_LAKE_ERR_WRITE: the step that failed, and the n_committed tables that may hold
+   * part of the write; none when the tables committed were restored.
+   */
+  const char *phase;
+  const char *const *committed;
+  size_t n_committed;
+  /**
+   * A cause of GAMMA_LAKE_ERR_CONFLICT: the table that another writer changed.
+   */
+  const char *table;
+  /**
+   * A cause of GAMMA_LAKE_ERR_UNSUPPORTED about a stored feature: its name and signal
+   * type.
+   */
+  const char *feature;
+  const char *signal_type;
+  /**
+   * A cause of GAMMA_LAKE_ERR_LOCK: the error object a GammaLakeLock callback returned.
+   * The library still owns it.
+   */
+  void *lock_error;
+} GammaLakeErrorInfo;
+
+/**
+ * A lock held around every commit to one table, as GammaLakeOptions.lock. The library
+ * copies the struct and owns context from the call that reads it on, whether or not that
+ * call succeeds: context_free (if not NULL) is called once no lake or error uses it. Only
+ * a struct_size smaller than this struct leaves context with the caller.
+ *
+ * acquire blocks until table target, its location, is locked, and returns NULL with a
+ * guard in *guard, or an error object. release unlocks a guard that acquire returned and
+ * returns NULL or an error object. A failure fails the write with GAMMA_LAKE_ERR_LOCK, or
+ * GAMMA_LAKE_ERR_WRITE if it committed part of it; GammaLakeErrorInfo.lock_error holds the
+ * error object then. error_message (if not NULL) describes an error object, with a string
+ * valid while it lives, and error_free (if not NULL) frees it once the library is done
+ * with it.
+ *
+ * The callbacks are called from threads of the library, concurrently for different tables;
+ * one acquisition is acquired and released on the same thread.
+ */
+typedef struct GammaLakeLock {
+  size_t struct_size;
+  void *context;
+  void *(*acquire)(void *context, const char *target, void **guard);
+  void *(*release)(void *context, void *guard);
+  const char *(*error_message)(void *context, void *error);
+  void (*error_free)(void *context, void *error);
+  void (*context_free)(void *context);
+} GammaLakeLock;
 
 /**
  * Options of gamma_lake_open_with_options and gamma_lake_create_with_options. NULL strings
@@ -261,7 +393,25 @@ typedef struct GammaLakeOptions {
    * the feature metadata and output batches are held outside this limit.
    */
   uint64_t memory_limit;
+  /**
+   * NULL, or a lock held around every commit to one table; see GammaLakeLock.
+   */
+  const struct GammaLakeLock *lock;
 } GammaLakeOptions;
+
+/**
+ * The comment and tags of one feature version, for gamma_lake_annotate_many and
+ * GammaLakeAddOptions. table_addr NULL selects the latest version. comment NULL keeps the
+ * stored comment; tags NULL (with n_tags 0) keeps the stored tags, while a non-NULL tags
+ * with n_tags 0 clears them.
+ */
+typedef struct GammaLakeAnnotation {
+  const char *feature_name;
+  const char *table_addr;
+  const char *comment;
+  const char *const *tags;
+  size_t n_tags;
+} GammaLakeAnnotation;
 
 /**
  * Options of gamma_lake_add. A NULL owner stores "missing_owner". A NULL feature_params
@@ -277,6 +427,13 @@ typedef struct GammaLakeAddOptions {
   int32_t overlap_mode;
   const char *feature_params;
   int32_t reject_new_index_values;
+  /**
+   * n_annotations comments and tags for the written versions, applied after the write as
+   * gamma_lake_annotate_many applies them. Each names an input feature and has a NULL
+   * table_addr.
+   */
+  const struct GammaLakeAnnotation *annotations;
+  size_t n_annotations;
 } GammaLakeAddOptions;
 
 /**
@@ -316,6 +473,29 @@ typedef struct GammaLakePredicate {
   size_t n_conjunctions;
 } GammaLakePredicate;
 
+/**
+ * One feature metadata row that gamma_lake_read_selected reads: a feature version stored in
+ * table_addr. feature_params may be NULL; signal_type is as in the feature metadata, such
+ * as "feature" or "as_of_feature".
+ */
+typedef struct GammaLakeSelectedFeature {
+  const char *name;
+  const char *table_addr;
+  const char *signal_type;
+  const char *feature_params;
+} GammaLakeSelectedFeature;
+
+/**
+ * A runtime-computed feature: a Polars expression, stored as text, over the features in
+ * roots.
+ */
+typedef struct GammaLakeExpression {
+  const char *name;
+  const char *expression;
+  const char *const *roots;
+  size_t n_roots;
+} GammaLakeExpression;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -337,6 +517,15 @@ int32_t gamma_lake_abi_compatible(uint32_t consumer_major, uint32_t consumer_min
  * Never NULL. Valid until the next gamma_lake_* call on the same thread.
  */
 const char *gamma_lake_last_error(void);
+
+/**
+ * Writes the details of the last call on this thread to *out, whose struct_size the caller
+ * sets. Its pointers are valid until the next gamma_lake_* call on the same thread, other
+ * than gamma_lake_last_error and gamma_lake_last_error_info. Returns
+ * GAMMA_LAKE_ERR_INVALID_ARGUMENT, without changing the last error, if out is NULL or its
+ * struct_size too small.
+ */
+int32_t gamma_lake_last_error_info(struct GammaLakeErrorInfo *out);
 
 /**
  * Opens the lake rooted at base_path: a local directory, or a file://, s3://, az://, abfss://
@@ -523,6 +712,179 @@ int32_t gamma_lake_describe(const struct GammaLake *lake,
                             const char *const *features,
                             size_t n,
                             struct ArrowArrayStream *out);
+
+/**
+ * Where the lake's tables are: a local directory or URL. NULL for a NULL lake. Valid until
+ * the lake is closed.
+ */
+const char *gamma_lake_location(const struct GammaLake *lake);
+
+/**
+ * The lake's primary sort key. NULL for a NULL lake. Valid until the lake is closed.
+ */
+const char *gamma_lake_primary_sort_key(const struct GammaLake *lake);
+
+/**
+ * Writes the schema of the feature metadata table to *out. The caller releases it.
+ */
+int32_t gamma_lake_feature_metadata_schema(const struct GammaLake *lake, struct ArrowSchema *out);
+
+/**
+ * Writes the schema of the table metadata table to *out. The caller releases it.
+ */
+int32_t gamma_lake_table_metadata_schema(const struct GammaLake *lake, struct ArrowSchema *out);
+
+/**
+ * Writes the schema of the transaction log, as gamma_lake_transaction_log returns it, to
+ * *out. The caller releases it.
+ */
+int32_t gamma_lake_transaction_log_schema(const struct GammaLake *lake, struct ArrowSchema *out);
+
+/**
+ * The feature metadata rows gamma_lake_read reads for the same features and targets, in
+ * output order, as columns name, table_addr, signal_type and feature_params (null when
+ * unset).
+ */
+int32_t gamma_lake_resolve(const struct GammaLake *lake,
+                           const char *const *features,
+                           size_t n_features,
+                           const char *const *targets,
+                           size_t n_targets,
+                           struct ArrowArrayStream *out);
+
+/**
+ * The feature metadata row of each of the n features at the version at the same index of
+ * versions, in order, as gamma_lake_resolve returns rows.
+ */
+int32_t gamma_lake_resolve_versions(const struct GammaLake *lake,
+                                    const char *const *features,
+                                    const int64_t *versions,
+                                    size_t n,
+                                    struct ArrowArrayStream *out);
+
+/**
+ * Reads the n feature versions that features describe, aligned to the index rows matching
+ * predicate, as gamma_lake_read reads the versions it resolves.
+ */
+int32_t gamma_lake_read_selected(const struct GammaLake *lake,
+                                 const struct GammaLakeSelectedFeature *features,
+                                 size_t n,
+                                 const struct GammaLakePredicate *predicate,
+                                 struct ArrowArrayStream *out);
+
+/**
+ * Writes the schema of what gamma_lake_read_selected returns for features to *out. The
+ * caller releases it.
+ */
+int32_t gamma_lake_read_selected_schema(const struct GammaLake *lake,
+                                        const struct GammaLakeSelectedFeature *features,
+                                        size_t n,
+                                        struct ArrowSchema *out);
+
+/**
+ * Registers n runtime-computed features with owner (NULL for "missing_owner"). The library
+ * stores the expressions and never evaluates them.
+ */
+int32_t gamma_lake_add_expressions(const struct GammaLake *lake,
+                                   const struct GammaLakeExpression *expressions,
+                                   size_t n,
+                                   const char *owner);
+
+/**
+ * Moves the latest versions of the n features into one new table. On success *out receives
+ * its address, to free with gamma_lake_string_free, or NULL when they already share one.
+ */
+int32_t gamma_lake_consolidate(const struct GammaLake *lake,
+                               const char *const *features,
+                               size_t n,
+                               char **out);
+
+/**
+ * Frees a string returned by this library. NULL is ignored.
+ */
+void gamma_lake_string_free(char *string);
+
+/**
+ * Rewrites the index and each table of dense features or targets whose rows a scan in key
+ * order does not return in key order, so that reads need not sort them, and writes the
+ * addresses of the tables rewritten to *out as one column, table_addr. Each table is
+ * rewritten in one commit that changes no values. Like restore, this is not atomic across
+ * tables: GAMMA_LAKE_ERR_WRITE means it failed after rewriting some tables, which
+ * gamma_lake_last_error names. Other writers must not run at the same time.
+ */
+int32_t gamma_lake_sort_tables(const struct GammaLake *lake, struct ArrowArrayStream *out);
+
+/**
+ * Sets the comments and tags of n feature versions in one write, as gamma_lake_annotate
+ * sets those of one.
+ */
+int32_t gamma_lake_annotate_many(const struct GammaLake *lake,
+                                 const struct GammaLakeAnnotation *annotations,
+                                 size_t n);
+
+/**
+ * Unstable, for gamma-lake's own tests: the number of streams this library returned that
+ * are not released yet. It may change or go away in any release.
+ */
+size_t gamma_lake_unstable_live_streams(void);
+
+/**
+ * Unstable, for gamma-lake's own tests: the number of table scans sorted because their rows
+ * arrived out of key order. It may change or go away in any release.
+ */
+size_t gamma_lake_unstable_sorted_scans(void);
+
+/**
+ * Unstable, for gamma-lake's own tests: the number of ordered scans of Delta tables that
+ * did not read files in key order. It may change or go away in any release.
+ */
+size_t gamma_lake_unstable_ordered_scan_fallbacks(void);
+
+/**
+ * The latest versions of the named features and targets as a DataFusion table, for query
+ * engines that load DataFusion table providers. On success *out receives a handle to free
+ * with gamma_lake_feature_table_free. Queries read the versions that are latest when the
+ * handle is made.
+ */
+int32_t gamma_lake_feature_table(const struct GammaLake *lake,
+                                 const char *const *features,
+                                 size_t n_features,
+                                 const char *const *targets,
+                                 size_t n_targets,
+                                 struct GammaLakeFeatureTable **out);
+
+/**
+ * Writes the table's schema to *out. The caller releases it.
+ */
+int32_t gamma_lake_feature_table_schema(const struct GammaLakeFeatureTable *table,
+                                        struct ArrowSchema *out);
+
+/**
+ * The names of the features the table reads, as one column, name.
+ */
+int32_t gamma_lake_feature_table_features(const struct GammaLakeFeatureTable *table,
+                                          struct ArrowArrayStream *out);
+
+/**
+ * The table as a DataFusion table provider. codec points to the FFI_LogicalExtensionCodec of
+ * datafusion-ffi that the session using the table supplies, and is only read. On success
+ * *out receives a new FFI_TableProvider of datafusion-ffi, to free with
+ * gamma_lake_table_provider_free. GAMMA_LAKE_ERR_VERSION means the codec comes from another
+ * version of DataFusion.
+ */
+int32_t gamma_lake_feature_table_provider(const struct GammaLakeFeatureTable *table,
+                                          const void *codec,
+                                          void **out);
+
+/**
+ * Frees a provider returned by gamma_lake_feature_table_provider. NULL is ignored.
+ */
+void gamma_lake_table_provider_free(void *provider);
+
+/**
+ * Frees a feature table. NULL is ignored. Providers made from it remain valid.
+ */
+void gamma_lake_feature_table_free(struct GammaLakeFeatureTable *table);
 
 #ifdef __cplusplus
 }  // extern "C"
