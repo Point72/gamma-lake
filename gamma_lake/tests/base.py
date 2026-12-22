@@ -21,7 +21,7 @@ from packaging import version
 from polars.testing import assert_frame_equal
 from polars_io_tools import scan_delta
 
-from gammalake import (
+from gamma_lake import (
     GammaFeatureLake,
     MissingFeaturesException,
     MissingOrMisregisteredSignalsException,

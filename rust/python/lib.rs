@@ -1,8 +1,8 @@
-//! Python bindings: `gammalake.gammalake`.
+//! Python bindings: `gamma_lake.gamma_lake`.
 //!
 //! Results are exported through the Arrow PyCapsule interface, so any consumer of
 //! `__arrow_c_stream__` (polars, pyarrow, nanoarrow, duckdb) can read them without a
-//! dependency on this module. The Polars-facing API lives in `gammalake/native.py`.
+//! dependency on this module. The Polars-facing API lives in `gamma_lake/native.py`.
 
 use std::collections::HashMap;
 use std::ffi::CStr;
@@ -29,12 +29,12 @@ use pyo3::types::{PyCapsule, PyCapsuleMethods};
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-pyo3::import_exception!(gammalake, MissingFeaturesException);
-pyo3::import_exception!(gammalake, MissingOrMisregisteredSignalsException);
-pyo3::import_exception!(gammalake, UninitializedDeltaLakeException);
-pyo3::import_exception!(gammalake, UnsupportedError);
-pyo3::import_exception!(gammalake, ConflictError);
-pyo3::import_exception!(gammalake, PartialWriteError);
+pyo3::import_exception!(gamma_lake, MissingFeaturesException);
+pyo3::import_exception!(gamma_lake, MissingOrMisregisteredSignalsException);
+pyo3::import_exception!(gamma_lake, UninitializedDeltaLakeException);
+pyo3::import_exception!(gamma_lake, UnsupportedError);
+pyo3::import_exception!(gamma_lake, ConflictError);
+pyo3::import_exception!(gamma_lake, PartialWriteError);
 
 /// The exception a Python lock raised, if `error` is one.
 fn lock_exception(error: &Error) -> Option<PyErr> {
@@ -107,7 +107,7 @@ fn to_py(error: Error) -> PyErr {
 }
 
 /// An Arrow schema exported through `__arrow_c_schema__`.
-#[pyclass(frozen, module = "gammalake.gammalake")]
+#[pyclass(frozen, module = "gamma_lake.gamma_lake")]
 struct ArrowSchema {
     schema: SchemaRef,
 }
@@ -130,7 +130,7 @@ impl ArrowSchema {
 }
 
 /// A single-use stream of record batches exported through `__arrow_c_stream__`.
-#[pyclass(frozen, module = "gammalake.gammalake")]
+#[pyclass(frozen, module = "gamma_lake.gamma_lake")]
 struct ArrowStream {
     schema: SchemaRef,
     stream: Mutex<Option<BatchStream>>,
@@ -289,7 +289,7 @@ fn import_schema(schema: &Bound<'_, PyAny>) -> PyResult<SchemaRef> {
     Ok(Arc::new(schema))
 }
 
-/// A `gammalake.DeltaOptions`, read from its attributes.
+/// A `gamma_lake.DeltaOptions`, read from its attributes.
 #[derive(FromPyObject)]
 struct PyDeltaOptions {
     compression: String,
@@ -368,7 +368,7 @@ fn batch_stream(batch: RecordBatch) -> ArrowStream {
 }
 
 /// A gamma-lake opened by the native core. Every call reads the latest table versions.
-#[pyclass(frozen, module = "gammalake.gammalake")]
+#[pyclass(frozen, module = "gamma_lake.gamma_lake")]
 struct Lake {
     inner: CoreLake,
 }
@@ -783,7 +783,7 @@ fn version() -> &'static str {
 
 /// Features of a lake as a DataFusion table, for datafusion-python's
 /// `SessionContext.register_table`.
-#[pyclass(frozen, module = "gammalake.gammalake")]
+#[pyclass(frozen, module = "gamma_lake.gamma_lake")]
 struct FeatureTable {
     inner: Arc<CoreFeatureTable>,
 }
@@ -868,7 +868,7 @@ fn _ordered_scan_fallbacks() -> usize {
 }
 
 #[pymodule]
-fn gammalake(m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn gamma_lake(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(_live_streams, m)?)?;
     m.add_function(wrap_pyfunction!(_sorted_scans, m)?)?;

@@ -31,8 +31,8 @@ install:  ## install python library
 
 .PHONY: lint-py lint-rs lint-docs lint lints
 lint-py:  ## run python linter with ruff
-	python -m ruff check gammalake
-	python -m ruff format --check gammalake
+	python -m ruff check gamma_lake
+	python -m ruff format --check gamma_lake
 
 lint-rs:  ## run rust linter
 	make -C rust lint
@@ -50,8 +50,8 @@ lints: lint
 
 .PHONY: fix-py fix-rs fix-docs fix format
 fix-py:  ## fix python formatting with ruff
-	python -m ruff check --fix gammalake
-	python -m ruff format gammalake
+	python -m ruff check --fix gamma_lake
+	python -m ruff format gamma_lake
 
 fix-rs:  ## fix rust formatting
 	make -C rust fix
@@ -79,12 +79,12 @@ check: checks
 
 .PHONY: test-py tests-py coverage-py
 test-py: old-engine  ## run python tests
-	GAMMA_LAKE_OLD_SRC=$(OLD_SRC) python -m pytest -v gammalake/tests
+	GAMMA_LAKE_OLD_SRC=$(OLD_SRC) python -m pytest -v gamma_lake/tests
 
 tests-py: test-py
 
 coverage-py: old-engine  ## run python tests and collect test coverage
-	GAMMA_LAKE_OLD_SRC=$(OLD_SRC) python -m pytest -v gammalake/tests --cov=gammalake --cov-report term-missing --cov-report xml
+	GAMMA_LAKE_OLD_SRC=$(OLD_SRC) python -m pytest -v gamma_lake/tests --cov=gamma_lake --cov-report term-missing --cov-report xml
 
 .PHONY: test-rs tests-rs coverage-rs
 test-rs: fixtures  ## run rust tests
@@ -113,7 +113,7 @@ old-engine:  ## extract the pure-Python engine of COMPAT_REF (default v0.2.0) fo
 	$(extract-old-engine)
 
 test-compat: old-engine  ## compare reads and written files with the pure-Python engine of COMPAT_REF
-	GAMMA_LAKE_OLD_SRC=$(OLD_SRC) python -m pytest -v gammalake/tests/test_compat.py
+	GAMMA_LAKE_OLD_SRC=$(OLD_SRC) python -m pytest -v gamma_lake/tests/test_compat.py
 
 FIXTURES := rust/tests/fixtures/queries.json
 .PHONY: fixtures
@@ -181,7 +181,7 @@ help:
 print-%:
 	@echo '$*=$($*)'
 
-ASV_CONFIG := $(CURDIR)/gammalake/benchmarks/asv.conf.json
+ASV_CONFIG := $(CURDIR)/gamma_lake/benchmarks/asv.conf.json
 
 .PHONY: benchmark-init
 benchmark-init:  ## initialize ASV machine information

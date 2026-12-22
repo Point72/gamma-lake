@@ -12,8 +12,8 @@ from urllib.parse import urlparse
 import numpy as np
 import polars as pl
 
-from gammalake import GammaFeatureLake
-from gammalake.tests.base import generate_test_data
+from gamma_lake import GammaFeatureLake
+from gamma_lake.tests.base import generate_test_data
 
 N_DAYS = 30
 N_FEATURES = 50

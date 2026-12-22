@@ -13,10 +13,10 @@ from deltalake import DeltaTable
 from polars.testing import assert_frame_equal
 from pydantic import ValidationError
 
-from gammalake import DeltaOptions, GammaFeatureLake, PartialWriteError
-from gammalake.abstract import BaseFeatureLake
-from gammalake.tests._model import frame, keys, ts
-from gammalake.tests.base import GammaFeatureLakeTestsMixin, generate_test_data
+from gamma_lake import DeltaOptions, GammaFeatureLake, PartialWriteError
+from gamma_lake.abstract import BaseFeatureLake
+from gamma_lake.tests._model import frame, keys, ts
+from gamma_lake.tests.base import GammaFeatureLakeTestsMixin, generate_test_data
 
 
 class TestGammaFeatureLake(GammaFeatureLakeTestsMixin):

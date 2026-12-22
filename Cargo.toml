@@ -6,7 +6,7 @@ rust-version = "1.95"
 publish = false
 
 [lib]
-name = "gammalake"
+name = "gamma_lake"
 path = "rust/python/lib.rs"
 crate-type = ["cdylib"]
 

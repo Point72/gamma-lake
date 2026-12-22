@@ -12,9 +12,9 @@ import pyarrow.parquet as pq
 import pytest
 from polars.testing import assert_frame_equal
 
-from gammalake import GammaFeatureLake, UnsupportedError
-from gammalake.native import NativeLake
-from gammalake.tests._model import KEYS, Model, frame, keys, scenarios
+from gamma_lake import GammaFeatureLake, UnsupportedError
+from gamma_lake.native import NativeLake
+from gamma_lake.tests._model import KEYS, Model, frame, keys, scenarios
 
 SCHEMA = pa.schema([("timestamp", pa.timestamp("us", tz="UTC")), ("symbol", pa.string())])
 
@@ -220,7 +220,7 @@ def test_single_thread_matches_default(tmp_path):
 
         import polars as pl
 
-        from gammalake import GammaFeatureLake
+        from gamma_lake import GammaFeatureLake
 
         lake = GammaFeatureLake(base_path=sys.argv[1]).initialize()
         days = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=d) for d in range(6)]

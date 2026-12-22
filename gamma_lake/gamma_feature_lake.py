@@ -22,8 +22,8 @@ from ccflow.exttypes.polars import PolarsExpression
 from packaging import version
 from pydantic import ConfigDict, Field, PrivateAttr, model_validator, validate_call
 
-from gammalake.abstract import BaseFeatureLake, Comparable, UninitializedDeltaLakeException
-from gammalake.native import ConflictError, DeltaOptions, NativeLake, PartialWriteError, UnsupportedError
+from gamma_lake.abstract import BaseFeatureLake, Comparable, UninitializedDeltaLakeException
+from gamma_lake.native import ConflictError, DeltaOptions, NativeLake, PartialWriteError, UnsupportedError
 
 __all__ = ("ConflictError", "DeltaOptions", "GammaFeatureLake", "PartialWriteError", "UnsupportedError")
 
@@ -47,7 +47,7 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
     """
     A feature store implementation based on Delta Lake, which focuses on supporting a sortable index on a polars frame and efficient appends/reads.
 
-    Reads and writes go through the native core (:class:`gammalake.native.NativeLake`). Overlapping uploads either write
+    Reads and writes go through the native core (:class:`gamma_lake.native.NativeLake`). Overlapping uploads either write
     the overlapping features to a new table (``overlap_mode="copy"``) or merge them into the existing one (``"merge"``).
     """
 

@@ -91,7 +91,7 @@ pre_commit_hooks = [
 ]
 
 [[tool.bumpversion.files]]
-filename = "gammalake/__init__.py"
+filename = "gamma_lake/__init__.py"
 search = '__version__ = "{current_version}"'
 replace = '__version__ = "{new_version}"'
 
@@ -150,7 +150,7 @@ replace = "#define GAMMA_LAKE_ABI_VERSION_PATCH {new_patch}\n"
 
 [tool.cibuildwheel]
 build = "cp311-*"
-test-command = "pytest --import-mode=importlib -vvv {project}/gammalake/tests"
+test-command = "pytest --import-mode=importlib -vvv {project}/gamma_lake/tests"
 test-extras = "develop"
 
 [tool.cibuildwheel.linux]
@@ -160,7 +160,7 @@ rustup target add aarch64-unknown-linux-gnu
 rustup target add x86_64-unknown-linux-gnu
 rustup show
 """
-before-build = "cargo clean --manifest-path {package}/Cargo.toml && rm -f {package}/gammalake/*.so"
+before-build = "cargo clean --manifest-path {package}/Cargo.toml && rm -f {package}/gamma_lake/*.so"
 environment = {PATH="$HOME/.cargo/bin:$PATH", CARGO_TERM_COLOR="always"}
 skip = "*i686* *musllinux*"
 
@@ -175,8 +175,8 @@ skip = "*win32 *arm64"
 [tool.coverage.run]
 branch = true
 omit = [
-    "gammalake/tests/integration/*",
-    "gammalake/benchmarks/*",
+    "gamma_lake/tests/integration/*",
+    "gamma_lake/benchmarks/*",
 ]
 
 [tool.coverage.report]
@@ -194,17 +194,17 @@ src = "/"
 [tool.hatch.build.hooks.hatch-rs]
 verbose = true
 abi3 = true
-module = "gammalake"
+module = "gamma_lake"
 path = "."
 
 [[tool.hatch.build.hooks.hatch-rs.artifacts]]
-name = "gammalake"
+name = "gamma_lake"
 manifest = "Cargo.toml"
-destination = "gammalake/{python_extension_name}"
+destination = "gamma_lake/{python_extension_name}"
 
 [tool.hatch.build.targets.sdist]
 packages = [
-    "gammalake",
+    "gamma_lake",
     "rust",
     "Cargo.toml",
     "Cargo.lock",
@@ -220,12 +220,12 @@ exclude = [
 
 [tool.hatch.build.targets.wheel]
 artifacts = [
-    "gammalake/*.dll",
-    "gammalake/*.dylib",
-    "gammalake/*.so",
+    "gamma_lake/*.dll",
+    "gamma_lake/*.dylib",
+    "gamma_lake/*.so",
 ]
 packages = [
-    "gammalake",
+    "gamma_lake",
 ]
 exclude = [
     "rust",
@@ -236,7 +236,7 @@ addopts = [
     "-vvv",
     "--junitxml=junit.xml",
 ]
-testpaths = "gammalake/tests"
+testpaths = "gamma_lake/tests"
 
 [tool.ruff]
 line-length = 150
@@ -250,7 +250,7 @@ extend-select = [
 combine-as-imports = true
 default-section = "third-party"
 known-first-party = [
-    "gammalake",
+    "gamma_lake",
 ]
 section-order = [
     "future",
