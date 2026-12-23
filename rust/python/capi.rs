@@ -85,6 +85,7 @@ pub struct gamma_lake_options {
     n_storage_options: usize,
     memory_limit: u64,
     lock: *const gamma_lake_lock,
+    has_memory_limit: i32,
 }
 
 #[repr(C)]
@@ -776,6 +777,7 @@ fn open_or_create(store: DeltaStore, index_schema: Option<SchemaRef>, options: L
         n_storage_options: keys.len(),
         memory_limit: options.memory_limit.unwrap_or(0) as u64,
         lock: lock.as_ref().map_or(null(), |l| l as *const gamma_lake_lock),
+        has_memory_limit: options.memory_limit.is_some() as i32,
     };
     let mut handle = null_mut();
     match &mut index_schema {
