@@ -219,6 +219,9 @@ pub struct GammaLakeOptions {
     pub memory_limit: u64,
     /// NULL, or a lock held around every commit to one table; see GammaLakeLock.
     pub lock: *const GammaLakeLock,
+    /// 0; nonzero sets memory_limit even when it is 0, a limit that leaves every sort the
+    /// smallest share.
+    pub has_memory_limit: i32,
 }
 
 /// Smallest `struct_size` accepted for each options struct: the end of its last field in ABI
@@ -789,7 +792,7 @@ unsafe fn lake_options(options: *const GammaLakeOptions) -> Result<(LakeOptions,
         out.batch_size = usize::try_from(o.batch_size).map_err(|_| invalid("options.batch_size does not fit in size_t"))?;
     }
     out.validate = o.validate != 0;
-    if o.memory_limit != 0 {
+    if o.memory_limit != 0 || o.has_memory_limit != 0 {
         out.memory_limit = Some(usize::try_from(o.memory_limit).map_err(|_| invalid("options.memory_limit does not fit in size_t"))?);
     }
     if o.n_storage_options > 0 {
@@ -1475,8 +1478,9 @@ mod tests {
         assert_eq!(offset_of!(GammaLakeAddOptions, reject_new_index_values), 32);
         assert_eq!(offset_of!(GammaLakeAddOptions, annotations), 40);
         assert_eq!(ADD_OPTIONS_MIN_SIZE, 36);
-        assert_eq!(size_of::<GammaLakeOptions>(), 128);
+        assert_eq!(size_of::<GammaLakeOptions>(), 136);
         assert_eq!(offset_of!(GammaLakeOptions, lock), 120);
+        assert_eq!(offset_of!(GammaLakeOptions, has_memory_limit), 128);
         assert_eq!(size_of::<GammaLakeErrorInfo>(), 96);
         assert_eq!(offset_of!(GammaLakeErrorInfo, io_kind), 32);
         assert_eq!(offset_of!(GammaLakeErrorInfo, lock_error), 88);
@@ -1514,6 +1518,7 @@ mod tests {
             n_storage_options: 2,
             memory_limit: 1 << 20,
             lock: std::ptr::null(),
+            has_memory_limit: 0,
         };
         let (got, delta) = unsafe { lake_options(&o) }.unwrap();
         assert_eq!(got.memory_limit, Some(1 << 20));
