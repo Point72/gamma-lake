@@ -36,7 +36,8 @@ pub const GAMMA_LAKE_ERR_INTEGRITY: i32 = 6;
 /// other error without a more specific code.
 pub const GAMMA_LAKE_ERR_ENGINE: i32 = 7;
 pub const GAMMA_LAKE_ERR_MISREGISTERED_TARGETS: i32 = 8;
-/// A write or restore failed and the lake may hold part of it; see gamma_lake_add.
+/// A write or restore failed after committing part of it, and may have restored what it
+/// committed; see gamma_lake_add and gamma_lake_last_error_info.
 pub const GAMMA_LAKE_ERR_WRITE: i32 = 9;
 /// A table changed after the write read it, and the write left the lake unchanged.
 pub const GAMMA_LAKE_ERR_CONFLICT: i32 = 11;
@@ -940,14 +941,15 @@ unsafe fn create(
 /// as-of and sparse tables are not. options may be NULL for the defaults (feature, COPY,
 /// "missing_owner").
 ///
-/// Each write is recorded in the transaction log. A write that fails after committing some
-/// of its tables restores each of them to the version it read and then fails as if it had
-/// committed nothing, so any status other than GAMMA_LAKE_OK or GAMMA_LAKE_ERR_WRITE leaves
-/// the lake unchanged. GAMMA_LAKE_ERR_WRITE means that restore was impossible, because
-/// another writer committed to one of those tables since, or failed; the lake may hold part
-/// of the write and gamma_lake_last_error names the tables committed. GAMMA_LAKE_ERR_CONFLICT
-/// means another writer committed to a table after this write read it; the write can be run
-/// again.
+/// Each write is recorded in the transaction log. A write that fails before committing
+/// anything returns the status of its error and leaves the lake unchanged. A write that fails
+/// after committing some of its tables restores each of them to the version it read and
+/// returns GAMMA_LAKE_ERR_WRITE; gamma_lake_last_error_info gives the error it failed with as
+/// the cause. If the restore succeeded, the lake is unchanged and n_committed is 0. If it was
+/// impossible, because another writer committed to one of those tables since, or failed, the
+/// lake may hold part of the write, and committed names the tables that may. A
+/// GAMMA_LAKE_ERR_CONFLICT status or cause means another writer committed to a table after
+/// this write read it; the write can be run again.
 #[no_mangle]
 pub unsafe extern "C" fn gamma_lake_add(lake: *const GammaLake, input: *mut FFI_ArrowArrayStream, options: *const GammaLakeAddOptions) -> i32 {
     guard(|| {
