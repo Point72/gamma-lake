@@ -18,53 +18,31 @@ path = "src/lib.rs"
 crate-type = ["rlib"]
 
 [dependencies]
-gamma_lake_core.workspace = true
-gamma_lake_delta.workspace = true
+# `arrow` and `datafusion` must be the versions deltalake uses.
+arrow = { version = "59", default-features = false, features = ["ffi"] }
+async-trait = "0.1"
+base64 = "0.22"
+datafusion = { version = "55.2", default-features = false, features = ["recursive_protection"] }
+deltalake = { version = "=1.1.2", default-features = false, features = ["rustls", "datafusion"] }
+futures = "0.3"
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
 
 [features]
 default = ["s3"]
 # Object stores for remote lakes: `s3://`, `az://` / `abfss://` and `gs://` URLs.
-s3 = ["gamma_lake_delta/s3"]
-azure = ["gamma_lake_delta/azure"]
-gcs = ["gamma_lake_delta/gcs"]
+s3 = ["deltalake/s3"]
+azure = ["deltalake/azure"]
+gcs = ["deltalake/gcs"]
 
 [dev-dependencies]
-async-trait.workspace = true
-futures.workspace = true
-serde_json.workspace = true
-tempfile.workspace = true
-tokio.workspace = true
-url.workspace = true
+datafusion = { version = "55.2", default-features = false, features = ["recursive_protection", "sql"] }
+tempfile = "3"
 
 # Every test binary links datafusion and deltalake; with their debuginfo, parallel links outgrow
 # CI runner memory.
 [profile.dev.package."*"]
 debug = false
-
-[workspace]
-members = ["core", "delta"]
-default-members = [".", "core", "delta"]
-resolver = "2"
-
-[workspace.package]
-version = "0.2.0"
-authors = ["Point72, L.P. <OpenSource@point72.com>"]
-edition = "2021"
-license = "Apache-2.0"
-repository = "https://github.com/Point72/gamma-lake"
-rust-version = "1.95"
-categories = ["database", "science"]
-
-[workspace.dependencies]
-gamma_lake_core = { path = "core", version = "=0.2.0" }
-gamma_lake_delta = { path = "delta", version = "=0.2.0", default-features = false }
-# `arrow` and `datafusion` must be the versions deltalake uses.
-arrow = { version = "59", default-features = false, features = ["ffi"] }
-datafusion = { version = "55.2", default-features = false, features = ["recursive_protection"] }
-deltalake = { version = "=1.1.2", default-features = false, features = ["rustls", "datafusion"] }
-async-trait = "0.1"
-futures = "0.3"
-serde_json = "1"
-tempfile = "3"
-tokio = { version = "1", features = ["rt-multi-thread", "time"] }
-url = "2"
