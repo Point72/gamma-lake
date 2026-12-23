@@ -112,6 +112,11 @@ filename = "rust/Cargo.toml"
 search = 'version = "{current_version}"'
 replace = 'version = "{new_version}"'
 
+[[tool.bumpversion.files]]
+filename = "rust/capi/Cargo.toml"
+search = 'version = "{current_version}"'
+replace = 'version = "{new_version}"'
+
 [tool.cibuildwheel]
 build = "cp311-*"
 # The tests are a package (gammalake/tests/__init__.py), so the default import mode would put {project} first on
@@ -129,14 +134,20 @@ rustup show
 before-build = "cargo clean --manifest-path {package}/Cargo.toml && rm -f {package}/gammalake/*.so"
 environment = {PATH="$HOME/.cargo/bin:$PATH", CARGO_TERM_COLOR="always"}
 skip = "*i686* *musllinux*"
+# Keep the bundled C ABI library where the extension's rpath expects it.
+repair-wheel-command = "auditwheel repair --exclude 'libgamma_lake_capi.so*' -w {dest_dir} {wheel}"
 
 [tool.cibuildwheel.macos]
 environment = {PATH="$HOME/.cargo/bin:$PATH", CARGO_TERM_COLOR="always", MACOSX_DEPLOYMENT_TARGET="11.0"}
 archs = "arm64"
+repair-wheel-command = "delocate-wheel --require-archs {delocate_archs} --exclude gamma_lake_capi -w {dest_dir} -v {wheel}"
 
 [tool.cibuildwheel.windows]
 environment = {PATH="$UserProfile\\.cargo\\bin;$PATH", CARGO_TERM_COLOR="always"}
 skip = "*win32 *arm64"
+# The C ABI library ships inside the wheel; delvewheel must not look for it on PATH.
+repair-wheel-command = "delvewheel repair --exclude gamma_lake_capi.dll -w {dest_dir} {wheel}"
+
 
 
 [tool.coverage.run]
@@ -162,6 +173,7 @@ verbose = true
 abi3 = true
 module = "gammalake"
 path = "."
+target-dir = "project"
 env = { PYO3_BUILD_EXTENSION_MODULE = "1" }
 
 [tool.hatch.build.targets.sdist]

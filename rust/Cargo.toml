@@ -42,6 +42,12 @@ gcs = ["deltalake/gcs"]
 datafusion = { version = "55.2", default-features = false, features = ["recursive_protection", "sql"] }
 tempfile = "3"
 
+[workspace]
+members = [
+    ".",
+    "capi",
+]
+
 # Every test binary links datafusion and deltalake; with their debuginfo, parallel links outgrow
 # CI runner memory.
 [profile.dev.package."*"]
