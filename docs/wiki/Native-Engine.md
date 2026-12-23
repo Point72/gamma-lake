@@ -167,7 +167,8 @@ in-memory `MemoryStore`, with `Lake::open_with_store` and `Lake::create_with_sto
 tables on local disk or object storage.
 
 `rust/capi` holds `gamma_lake_capi`, which builds `libgamma_lake_capi`, a C ABI library over `gamma_lake`; see
-[C API](C-API). The Python extension calls `gamma_lake` directly, and wheels do not include the C library.
+[C API](C-API). Wheels ship the C library and its headers, and the Python extension
+reads and writes through it; built with `HATCH_RS_LIBRARY_SOURCE=direct`, the extension compiles `gamma_lake` in instead.
 
 ## Querying with DataFusion
 
