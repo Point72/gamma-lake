@@ -162,7 +162,8 @@ def test_reads_lock_nothing(tmp_path):
     assert recorder.locked == []
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores permissions")
+# The test denies writes with POSIX permissions, which Windows does not apply to directories and root ignores.
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs POSIX permissions as a user other than root")
 def test_a_failed_commit_releases_its_lock(tmp_path):
     lake = populated(tmp_path)
     log = tmp_path / "table_metadata" / "_delta_log"
