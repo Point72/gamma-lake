@@ -9,10 +9,7 @@ use std::thread::ThreadId;
 
 use common::{add, delta_store, frame, index_schema, keys, tick};
 use gamma_lake::arrow::record_batch::RecordBatch;
-use gamma_lake::{
-    AddOptions, Annotation, Dnf, Error, Lake, LakeOptions, LockError, LockGuard, MemoryStore,
-    OverlapMode, TableLock, TableStore,
-};
+use gamma_lake::{AddOptions, Annotation, Dnf, Error, Lake, LakeOptions, LockError, LockGuard, MemoryStore, OverlapMode, TableLock, TableStore};
 use tempfile::TempDir;
 
 #[derive(Default)]
@@ -63,11 +60,7 @@ impl LockGuard for Guard {
         let mut state = self.lock.state.lock().unwrap();
         assert!(state.held.remove(&self.target));
         state.released += 1;
-        if self
-            .lock
-            .fail_release
-            .is_some_and(|f| self.target.contains(f))
-        {
+        if self.lock.fail_release.is_some_and(|f| self.target.contains(f)) {
             return Err("cannot unlock".into());
         }
         Ok(())
@@ -87,10 +80,7 @@ fn options(lock: &Arc<RecordingLock>) -> LakeOptions {
 }
 
 /// A Delta lake (`delta`) or an in-memory lake, with its store.
-fn lake(
-    lock: &Arc<RecordingLock>,
-    delta: bool,
-) -> (TempDir, Result<Lake, Error>, Arc<dyn TableStore>) {
+fn lake(lock: &Arc<RecordingLock>, delta: bool) -> (TempDir, Result<Lake, Error>, Arc<dyn TableStore>) {
     let dir = TempDir::new().unwrap();
     if delta {
         let path = dir.path().to_str().unwrap().to_string();
@@ -134,16 +124,11 @@ fn every_commit_holds_the_lock_on_its_table_and_reads_take_none() {
             assert!(all.len() > seen, "{what} took no lock");
             seen = all.len();
         };
-        step("a new table", &|| {
-            add(&lake, rows([1, 2]), OverlapMode::Copy)
-        });
+        step("a new table", &|| add(&lake, rows([1, 2]), OverlapMode::Copy));
         step("an append", &|| add(&lake, rows([3]), OverlapMode::Copy));
         step("a copy", &|| add(&lake, rows([2, 3]), OverlapMode::Copy));
         step("a merge", &|| add(&lake, rows([3, 4]), OverlapMode::Merge));
-        step("padding", &|| {
-            lake.add_index_rows(vec![frame(&keys([9], &["a"]), &[])])
-                .unwrap()
-        });
+        step("padding", &|| lake.add_index_rows(vec![frame(&keys([9], &["a"]), &[])]).unwrap());
         step("annotations", &|| {
             let note = |name: &str, comment: &str| Annotation {
                 feature_name: name.into(),
@@ -151,25 +136,17 @@ fn every_commit_holds_the_lock_on_its_table_and_reads_take_none() {
                 comment: Some(comment.into()),
                 tags: None,
             };
-            lake.annotate(&[note("f", "one"), note("f", "two")])
-                .unwrap()
+            lake.annotate(&[note("f", "one"), note("f", "two")]).unwrap()
         });
 
         let before = acquired(&lock).len();
-        lake.read(&["f"], &[], &Dnf::default())
-            .unwrap()
-            .for_each(|b| drop(b.unwrap()));
+        lake.read(&["f"], &[], &Dnf::default()).unwrap().for_each(|b| drop(b.unwrap()));
         lake.describe(&[]).unwrap();
         assert_eq!(acquired(&lock).len(), before);
         step("a restore", &|| lake.restore(created).unwrap());
         // Every target is a table of this lake.
-        let root = std::path::PathBuf::from(location("index"))
-            .parent()
-            .unwrap()
-            .to_path_buf();
-        assert!(acquired(&lock)
-            .iter()
-            .all(|t| std::path::Path::new(t).starts_with(&root)));
+        let root = std::path::PathBuf::from(location("index")).parent().unwrap().to_path_buf();
+        assert!(acquired(&lock).iter().all(|t| std::path::Path::new(t).starts_with(&root)));
     }
 }
 
@@ -192,8 +169,7 @@ fn lock_failures_fail_the_operation() {
     });
     let dir = TempDir::new().unwrap();
     let path = dir.path().to_str().unwrap();
-    let err =
-        gamma_lake::create(delta_store(path).unwrap(), index_schema(), options(&lock)).unwrap_err();
+    let err = gamma_lake::create(delta_store(path).unwrap(), index_schema(), options(&lock)).unwrap_err();
     assert!(err.to_string().contains("cannot unlock"), "{err}");
     acquired(&lock);
     assert!(dir.path().join("feature_metadata").exists());
@@ -211,25 +187,15 @@ fn a_failed_release_after_a_commit_counts_the_table_as_committed() {
     for (fails, expected) in [("delta_", 1), (index, 2)] {
         let dir = TempDir::new().unwrap();
         let path = dir.path().to_str().unwrap();
-        let lake = gamma_lake::create(
-            delta_store(path).unwrap(),
-            index_schema(),
-            options(&Arc::default()),
-        )
-        .unwrap();
+        let lake = gamma_lake::create(delta_store(path).unwrap(), index_schema(), options(&Arc::default())).unwrap();
         add(&lake, rows([1, 2]), OverlapMode::Copy);
         let lock = Arc::new(RecordingLock {
             fail_release: Some(fails),
             ..Default::default()
         });
         let lake = gamma_lake::open(delta_store(path).unwrap(), options(&lock)).unwrap();
-        let err = lake
-            .add(vec![rows([3])], &AddOptions::default())
-            .unwrap_err();
-        let Error::Write {
-            committed, source, ..
-        } = &err
-        else {
+        let err = lake.add(vec![rows([3])], &AddOptions::default()).unwrap_err();
+        let Error::Write { committed, source, .. } = &err else {
             panic!("{err}");
         };
         assert_eq!(committed.len(), expected, "{err}");

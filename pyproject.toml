@@ -112,6 +112,42 @@ filename = "rust/Cargo.toml"
 search = 'version = "{current_version}"'
 replace = 'version = "{new_version}"'
 
+[[tool.bumpversion.files]]
+filename = "rust/capi/Cargo.toml"
+search = 'version = "{current_version}"'
+replace = 'version = "{new_version}"'
+
+# The C ABI version, which is the crate version.
+[[tool.bumpversion.files]]
+filename = "rust/capi/src/abi.rs"
+search = "pub const ABI_VERSION_MAJOR: u32 = {current_major};"
+replace = "pub const ABI_VERSION_MAJOR: u32 = {new_major};"
+
+[[tool.bumpversion.files]]
+filename = "rust/capi/include/gamma_lake.h"
+search = "#define GAMMA_LAKE_ABI_VERSION_MAJOR {current_major}\n"
+replace = "#define GAMMA_LAKE_ABI_VERSION_MAJOR {new_major}\n"
+
+[[tool.bumpversion.files]]
+filename = "rust/capi/src/abi.rs"
+search = "pub const ABI_VERSION_MINOR: u32 = {current_minor};"
+replace = "pub const ABI_VERSION_MINOR: u32 = {new_minor};"
+
+[[tool.bumpversion.files]]
+filename = "rust/capi/include/gamma_lake.h"
+search = "#define GAMMA_LAKE_ABI_VERSION_MINOR {current_minor}\n"
+replace = "#define GAMMA_LAKE_ABI_VERSION_MINOR {new_minor}\n"
+
+[[tool.bumpversion.files]]
+filename = "rust/capi/src/abi.rs"
+search = "pub const ABI_VERSION_PATCH: u32 = {current_patch};"
+replace = "pub const ABI_VERSION_PATCH: u32 = {new_patch};"
+
+[[tool.bumpversion.files]]
+filename = "rust/capi/include/gamma_lake.h"
+search = "#define GAMMA_LAKE_ABI_VERSION_PATCH {current_patch}\n"
+replace = "#define GAMMA_LAKE_ABI_VERSION_PATCH {new_patch}\n"
+
 [tool.cibuildwheel]
 build = "cp311-*"
 # The tests are a package (gammalake/tests/__init__.py), so the default import mode would put {project} first on
@@ -129,14 +165,19 @@ rustup show
 before-build = "cargo clean --manifest-path {package}/Cargo.toml && rm -f {package}/gammalake/*.so"
 environment = {PATH="$HOME/.cargo/bin:$PATH", CARGO_TERM_COLOR="always"}
 skip = "*i686* *musllinux*"
+# Keep the bundled C ABI library where the extension's rpath expects it.
+repair-wheel-command = "auditwheel repair --exclude 'libgamma_lake_capi.so*' -w {dest_dir} {wheel}"
 
 [tool.cibuildwheel.macos]
 environment = {PATH="$HOME/.cargo/bin:$PATH", CARGO_TERM_COLOR="always", MACOSX_DEPLOYMENT_TARGET="11.0"}
 archs = "arm64"
+repair-wheel-command = "delocate-wheel --require-archs {delocate_archs} --exclude gamma_lake_capi -w {dest_dir} -v {wheel}"
 
 [tool.cibuildwheel.windows]
 environment = {PATH="$UserProfile\\.cargo\\bin;$PATH", CARGO_TERM_COLOR="always"}
 skip = "*win32 *arm64"
+# The C ABI library ships inside the wheel; delvewheel must not look for it on PATH.
+repair-wheel-command = "delvewheel repair --exclude gamma_lake_capi.dll -w {dest_dir} {wheel}"
 
 
 [tool.coverage.run]
@@ -162,7 +203,43 @@ verbose = true
 abi3 = true
 module = "gammalake"
 path = "."
+target-dir = "project"
+
+# libgamma_lake_capi: the C ABI library, shipped under gammalake/lib with its header.
+[[tool.hatch.build.hooks.hatch-rs.artifacts]]
+name = "gamma_lake_capi"
+manifest = "rust/capi/Cargo.toml"
+# Every object store, as the direct route compiles in.
+features = ["s3", "azure", "gcs"]
+destination = "gammalake/lib/{shared_library}"
+expected-headers = ["rust/capi/include/gamma_lake.h"]
+header-symbol-prefix = "gamma_lake_"
+expected-abi-strings = ["GAMMA_LAKE_ABI_VERSION"]
+include-import-lib = true
+
+[[tool.hatch.build.hooks.hatch-rs.artifacts.outputs]]
+source = "rust/capi/include/gamma_lake.h"
+destination = "gammalake/include/gamma_lake/gamma_lake.h"
+install-scheme = "package"
+
+[[tool.hatch.build.hooks.hatch-rs.artifacts.outputs]]
+source = "rust/capi/include/gamma_lake.hpp"
+destination = "gammalake/include/gamma_lake/gamma_lake.hpp"
+install-scheme = "package"
+
+# The PyO3 extension, linked against the library by default (library-source = bundled).
+[[tool.hatch.build.hooks.hatch-rs.artifacts]]
+name = "gammalake"
+manifest = "Cargo.toml"
+destination = "gammalake/{python_extension_name}"
+links = ["gamma_lake_capi"]
 env = { PYO3_BUILD_EXTENSION_MODULE = "1" }
+
+[tool.hatch.build.hooks.hatch-rs.artifacts.library-source-features]
+bundled = ["capi"]
+external = ["capi"]
+static = ["direct"]
+direct = ["direct"]
 
 [tool.hatch.build.targets.sdist]
 packages = [
@@ -185,6 +262,9 @@ artifacts = [
     "gammalake/*.dll",
     "gammalake/*.dylib",
     "gammalake/*.so",
+    "gammalake/include/**/*.h",
+    "gammalake/include/**/*.hpp",
+    "gammalake/lib/*",
 ]
 packages = [
     "gammalake",

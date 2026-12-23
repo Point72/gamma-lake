@@ -835,6 +835,22 @@ def test_memory_limit_reads_the_same(tmp_path, seed):
     assert_frame_equal(scan.collect().sort(KEYS).select(expected.columns), expected)
 
 
+def test_a_memory_limit_of_zero_is_a_limit(tmp_path):
+    """memory_limit=0 leaves each sort the smallest share, like memory_limit=1, unlike None."""
+    fs = GammaFeatureLake(base_path=str(tmp_path)).initialize()
+    fs.add_features(frame(range(1, 5), SYMBOLS, f1=1))
+
+    def read(memory_limit):
+        try:
+            return NativeLake(str(tmp_path), memory_limit=memory_limit).read(["f1"]).height
+        except RuntimeError as error:
+            return str(error)
+
+    assert read(None) == 4 * len(SYMBOLS)
+    assert "memory" in read(0)
+    assert read(0) == read(1)
+
+
 def test_read_frame_pins_versions(tmp_path):
     fs = GammaFeatureLake(base_path=str(tmp_path)).initialize()
     fs.add_features(frame(range(1, 5), SYMBOLS, f1=1, f2=2))

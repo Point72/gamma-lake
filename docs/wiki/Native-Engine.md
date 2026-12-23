@@ -162,9 +162,13 @@ and `Op`. Reads return a `BatchStream`, which implements Arrow's `RecordBatchRea
 the fields to change, and match the enums with a wildcard arm. Run `cargo doc --open` in `rust/` for the API
 documentation and an example.
 
-The Rust code is one crate, `gamma_lake`, in `rust/`. A `Lake` reads and writes through any `TableStore`, such as the
+The Rust library is the `gamma_lake` crate in `rust/`. A `Lake` reads and writes through any `TableStore`, such as the
 in-memory `MemoryStore`, with `Lake::open_with_store` and `Lake::create_with_store`; `DeltaStore` keeps tables as Delta
 tables on local disk or object storage.
+
+`rust/capi` holds `gamma_lake_capi`, which builds `libgamma_lake_capi`, a C ABI library over `gamma_lake`; see
+[C API](C-API). Wheels ship the C library and its headers, and the Python extension
+reads and writes through it; built with `HATCH_RS_LIBRARY_SOURCE=direct`, the extension compiles `gamma_lake` in instead.
 
 ## Querying with DataFusion
 

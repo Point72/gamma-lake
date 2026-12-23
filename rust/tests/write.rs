@@ -8,21 +8,15 @@ use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use common::{
-    add, collect, create_delta, delta_store, frame, index_schema, keys, open_delta, tick,
-};
+use common::{add, collect, create_delta, delta_store, frame, index_schema, keys, open_delta, tick};
 use futures::TryStreamExt;
-use gamma_lake::arrow::array::{
-    Array, ArrayRef, AsArray, Float64Array, Int32Array, Int64Array, StringArray, UInt16Array,
-    UInt32Array, UInt64Array,
-};
+use gamma_lake::arrow::array::{Array, ArrayRef, AsArray, Float64Array, Int32Array, Int64Array, StringArray, UInt16Array, UInt32Array, UInt64Array};
 use gamma_lake::arrow::compute::{cast, concat_batches, take};
 use gamma_lake::arrow::datatypes::{DataType, Field, Float64Type, Int64Type, Schema, SchemaRef};
 use gamma_lake::arrow::record_batch::RecordBatch;
 use gamma_lake::store::{CreateOptions, TableScan};
 use gamma_lake::{
-    AddOptions, Annotation, DeltaStore, Dnf, Error, Expression, Lake, LakeOptions, MemoryStore,
-    OverlapMode, SignalType, StoredTable, TableStore,
+    AddOptions, Annotation, DeltaStore, Dnf, Error, Expression, Lake, LakeOptions, MemoryStore, OverlapMode, SignalType, StoredTable, TableStore,
 };
 use tempfile::TempDir;
 
@@ -43,27 +37,16 @@ fn create() -> (TempDir, Lake) {
 
 /// `feature` per key, read with validation.
 fn read(lake: &Lake, feature: &str) -> BTreeMap<Key, Option<f64>> {
-    values(
-        &collect(lake.read(&[feature], &[], &Dnf::default()).unwrap()),
-        feature,
-    )
+    values(&collect(lake.read(&[feature], &[], &Dnf::default()).unwrap()), feature)
 }
 
 fn values(batch: &RecordBatch, feature: &str) -> BTreeMap<Key, Option<f64>> {
-    let values = batch
-        .column_by_name(feature)
-        .unwrap()
-        .as_primitive::<Float64Type>();
+    let values = batch.column_by_name(feature).unwrap().as_primitive::<Float64Type>();
     key_list(batch).into_iter().zip(values).collect()
 }
 
-fn expect(
-    rows: &[(i64, &str)],
-    value: impl Fn(i64, &str) -> Option<f64>,
-) -> BTreeMap<Key, Option<f64>> {
-    rows.iter()
-        .map(|(t, s)| ((*t, s.to_string()), value(*t, s)))
-        .collect()
+fn expect(rows: &[(i64, &str)], value: impl Fn(i64, &str) -> Option<f64>) -> BTreeMap<Key, Option<f64>> {
+    rows.iter().map(|(t, s)| ((*t, s.to_string()), value(*t, s))).collect()
 }
 
 fn delta(dir: &Path) -> DeltaStore {
@@ -78,38 +61,22 @@ fn scan_store(store: &dyn TableStore, name: &str, columns: &[&str]) -> RecordBat
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
         let table = store.open(name).await.unwrap().unwrap();
-        let columns = columns
-            .iter()
-            .map(|name| name.to_string())
-            .collect::<Vec<_>>();
-        let scan = table
-            .scan(Some(&columns), &Dnf::default(), 65536)
-            .await
-            .unwrap();
-        concat_batches(
-            &scan.schema,
-            &scan.stream.try_collect::<Vec<_>>().await.unwrap(),
-        )
-        .unwrap()
+        let columns = columns.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        let scan = table.scan(Some(&columns), &Dnf::default(), 65536).await.unwrap();
+        concat_batches(&scan.schema, &scan.stream.try_collect::<Vec<_>>().await.unwrap()).unwrap()
     })
 }
 
 fn strings(batch: &RecordBatch, name: &str) -> Vec<Option<String>> {
     let column = cast(batch.column_by_name(name).unwrap(), &DataType::Utf8).unwrap();
-    column
-        .as_string::<i32>()
-        .iter()
-        .map(|v| v.map(str::to_string))
-        .collect()
+    column.as_string::<i32>().iter().map(|v| v.map(str::to_string)).collect()
 }
 
 fn key_list(batch: &RecordBatch) -> Vec<Key> {
     let ts = cast(batch.column_by_name("ts").unwrap(), &DataType::Int64).unwrap();
     let ts = ts.as_primitive::<Int64Type>();
     let sym = strings(batch, "sym");
-    (0..batch.num_rows())
-        .map(|i| (ts.value(i), sym[i].clone().unwrap()))
-        .collect()
+    (0..batch.num_rows()).map(|i| (ts.value(i), sym[i].clone().unwrap())).collect()
 }
 
 fn check_invariant(dir: &Path) {
@@ -121,10 +88,7 @@ fn check_invariant(dir: &Path) {
 fn check_store_invariant(store: &dyn TableStore) {
     let fm = scan_store(store, "feature_metadata", &["table_addr", "signal_type"]);
     let (mut keyed, mut positional) = (BTreeSet::new(), BTreeSet::new());
-    for (addr, signal_type) in strings(&fm, "table_addr")
-        .into_iter()
-        .zip(strings(&fm, "signal_type"))
-    {
+    for (addr, signal_type) in strings(&fm, "table_addr").into_iter().zip(strings(&fm, "signal_type")) {
         let Some(addr) = addr else { continue };
         match signal_type.as_deref() {
             Some("feature" | "target") => positional.insert(addr),
@@ -135,28 +99,14 @@ fn check_store_invariant(store: &dyn TableStore) {
     let index = key_list(&scan_store(store, "index", &["ts", "sym"]));
     let unique: BTreeSet<Key> = index.iter().cloned().collect();
     assert_eq!(unique.len(), index.len(), "duplicate index keys");
-    let tm = scan_store(
-        store,
-        "table_metadata",
-        &["table_addr", "last_updated", "update_timestamp"],
-    );
+    let tm = scan_store(store, "table_metadata", &["table_addr", "last_updated", "update_timestamp"]);
     let addrs = strings(&tm, "table_addr");
-    let last = tm
-        .column_by_name("last_updated")
-        .unwrap()
-        .as_primitive::<Int64Type>()
-        .clone();
-    let stamps = cast(
-        tm.column_by_name("update_timestamp").unwrap(),
-        &DataType::Int64,
-    )
-    .unwrap();
+    let last = tm.column_by_name("last_updated").unwrap().as_primitive::<Int64Type>().clone();
+    let stamps = cast(tm.column_by_name("update_timestamp").unwrap(), &DataType::Int64).unwrap();
     let stamps = stamps.as_primitive::<Int64Type>();
     let mut coverage: BTreeMap<String, (i64, i64)> = BTreeMap::new();
     for (i, addr) in addrs.iter().enumerate() {
-        let entry = coverage
-            .entry(addr.clone().unwrap())
-            .or_insert((i64::MIN, 0));
+        let entry = coverage.entry(addr.clone().unwrap()).or_insert((i64::MIN, 0));
         if stamps.value(i) >= entry.0 {
             *entry = (stamps.value(i), last.value(i));
         }
@@ -179,10 +129,7 @@ fn feature_metadata(lake: &Lake) -> Vec<(String, i64, String, String, String)> {
     let addrs = strings(&batch, "table_addr");
     let types = strings(&batch, "signal_type");
     let params = strings(&batch, "feature_params");
-    let versions = batch
-        .column_by_name("version")
-        .unwrap()
-        .as_primitive::<Int64Type>();
+    let versions = batch.column_by_name("version").unwrap().as_primitive::<Int64Type>();
     let mut rows: Vec<_> = (0..batch.num_rows())
         .map(|i| {
             (
@@ -234,37 +181,18 @@ fn create_is_idempotent_and_matches_the_python_schemas() {
     assert_eq!(again.sort_keys(), ["ts", "sym"]);
     let names = |batch: &RecordBatch| {
         let schema = batch.schema();
-        schema
-            .fields()
-            .iter()
-            .map(|f| f.name().clone())
-            .collect::<Vec<_>>()
+        schema.fields().iter().map(|f| f.name().clone()).collect::<Vec<_>>()
     };
     let tm = collect(again.table_metadata(&Dnf::default()).unwrap());
-    assert_eq!(
-        names(&tm),
-        ["table_addr", "last_updated", "update_timestamp"]
-    );
+    assert_eq!(names(&tm), ["table_addr", "last_updated", "update_timestamp"]);
     assert_eq!(tm.schema().field(1).data_type(), &DataType::Int64);
     let fm = collect(again.feature_metadata(&Dnf::default()).unwrap());
     assert_eq!(fm.num_rows(), 0);
     assert_eq!(
         names(&fm),
-        [
-            "feature_name",
-            "version",
-            "table_addr",
-            "owner",
-            "signal_type",
-            "feature_params"
-        ]
+        ["feature_name", "version", "table_addr", "owner", "signal_type", "feature_params"]
     );
-    let err = create_delta(
-        dir.path().join("other").to_str().unwrap(),
-        index_schema(),
-        LakeOptions::default(),
-    )
-    .unwrap_err();
+    let err = create_delta(dir.path().join("other").to_str().unwrap(), index_schema(), LakeOptions::default()).unwrap_err();
     assert!(matches!(err, Error::InvalidArgument(_)), "{err}");
 }
 
@@ -290,59 +218,26 @@ fn all_new_keys_pad_the_missing_tail() {
     // Point72/gamma-lake#45: f covers 1..3 while the index reaches 5; appending only new keys
     // at 6 must also add 4 and 5 to f.
     let (dir, lake) = create();
-    add(
-        &lake,
-        frame(&keys(1..=3, &["a"]), &[("f", 1.0)]),
-        OverlapMode::Copy,
-    );
-    add(
-        &lake,
-        frame(&keys(1..=5, &["a"]), &[("g", 2.0)]),
-        OverlapMode::Copy,
-    );
-    add(
-        &lake,
-        frame(&keys(6..=6, &["a"]), &[("f", 1.0)]),
-        OverlapMode::Copy,
-    );
+    add(&lake, frame(&keys(1..=3, &["a"]), &[("f", 1.0)]), OverlapMode::Copy);
+    add(&lake, frame(&keys(1..=5, &["a"]), &[("g", 2.0)]), OverlapMode::Copy);
+    add(&lake, frame(&keys(6..=6, &["a"]), &[("f", 1.0)]), OverlapMode::Copy);
     check_invariant(dir.path());
     let all = keys(1..=6, &["a"]);
-    assert_eq!(
-        read(&lake, "f"),
-        expect(&all, |t, _| (t <= 3 || t == 6).then_some(t as f64))
-    );
-    assert_eq!(
-        read(&lake, "g"),
-        expect(&all, |t, _| (t <= 5).then_some(2.0 * t as f64))
-    );
+    assert_eq!(read(&lake, "f"), expect(&all, |t, _| (t <= 3 || t == 6).then_some(t as f64)));
+    assert_eq!(read(&lake, "g"), expect(&all, |t, _| (t <= 5).then_some(2.0 * t as f64)));
 }
 
 #[test]
 fn all_new_keys_inside_coverage_are_appended_and_padded() {
     let (dir, lake) = create();
-    add(
-        &lake,
-        frame(&keys(1..=3, &["a"]), &[("f", 1.0)]),
-        OverlapMode::Copy,
-    );
-    add(
-        &lake,
-        frame(&keys(1..=3, &["a"]), &[("g", 2.0)]),
-        OverlapMode::Copy,
-    );
+    add(&lake, frame(&keys(1..=3, &["a"]), &[("f", 1.0)]), OverlapMode::Copy);
+    add(&lake, frame(&keys(1..=3, &["a"]), &[("g", 2.0)]), OverlapMode::Copy);
     // New keys inside the coverage of f, the last at its end (pk == L).
-    add(
-        &lake,
-        frame(&[(2, "b"), (3, "b")], &[("f", 1.0)]),
-        OverlapMode::Copy,
-    );
+    add(&lake, frame(&[(2, "b"), (3, "b")], &[("f", 1.0)]), OverlapMode::Copy);
     check_invariant(dir.path());
     let all = [(1, "a"), (2, "a"), (2, "b"), (3, "a"), (3, "b")];
     assert_eq!(read(&lake, "f"), expect(&all, |t, _| Some(t as f64)));
-    assert_eq!(
-        read(&lake, "g"),
-        expect(&all, |t, s| (s == "a").then_some(2.0 * t as f64))
-    );
+    assert_eq!(read(&lake, "g"), expect(&all, |t, s| (s == "a").then_some(2.0 * t as f64)));
     assert!(feature_metadata(&lake).iter().all(|r| r.1 == 0));
 }
 
@@ -351,22 +246,10 @@ fn overlap_copy_keeps_unwritten_keys_and_the_old_tail() {
     // Point72/gamma-lake#46: copy mode must keep keys of the window missing from the input
     // and the rows after the window.
     let (dir, lake) = create();
-    add(
-        &lake,
-        frame(&keys(1..=6, &["a"]), &[("f", 1.0)]),
-        OverlapMode::Copy,
-    );
-    add(
-        &lake,
-        frame(&keys(1..=6, &["a", "b"]), &[("g", 2.0)]),
-        OverlapMode::Copy,
-    );
+    add(&lake, frame(&keys(1..=6, &["a"]), &[("f", 1.0)]), OverlapMode::Copy);
+    add(&lake, frame(&keys(1..=6, &["a", "b"]), &[("g", 2.0)]), OverlapMode::Copy);
     let before = feature_metadata(&lake);
-    add(
-        &lake,
-        frame(&keys(2..=3, &["a"]), &[("f", 10.0)]),
-        OverlapMode::Copy,
-    );
+    add(&lake, frame(&keys(2..=3, &["a"]), &[("f", 10.0)]), OverlapMode::Copy);
     check_invariant(dir.path());
     let all = keys(1..=6, &["a", "b"]);
     assert_eq!(
@@ -385,28 +268,16 @@ fn overlap_copy_keeps_unwritten_keys_and_the_old_tail() {
     assert_ne!(f[1].2, f[0].2, "copy writes a new table");
     assert_eq!(after.len(), before.len() + 1);
     // The coverage of the copy includes the old tail, so a later append adds no duplicates.
-    add(
-        &lake,
-        frame(&keys(7..=7, &["a"]), &[("f", 1.0)]),
-        OverlapMode::Copy,
-    );
+    add(&lake, frame(&keys(7..=7, &["a"]), &[("f", 1.0)]), OverlapMode::Copy);
     check_invariant(dir.path());
 }
 
 #[test]
 fn overlap_copy_with_new_keys_before_coverage() {
     let (dir, lake) = create();
-    add(
-        &lake,
-        frame(&keys(1..=4, &["a"]), &[("f", 1.0), ("h", 3.0)]),
-        OverlapMode::Copy,
-    );
+    add(&lake, frame(&keys(1..=4, &["a"]), &[("f", 1.0), ("h", 3.0)]), OverlapMode::Copy);
     // Overlaps at 2 and adds the new key (3, "b") before f's coverage.
-    add(
-        &lake,
-        frame(&[(2, "a"), (3, "b")], &[("f", 10.0)]),
-        OverlapMode::Copy,
-    );
+    add(&lake, frame(&[(2, "a"), (3, "b")], &[("f", 10.0)]), OverlapMode::Copy);
     check_invariant(dir.path());
     let all = [(1, "a"), (2, "a"), (3, "a"), (3, "b"), (4, "a")];
     assert_eq!(
@@ -417,26 +288,15 @@ fn overlap_copy_with_new_keys_before_coverage() {
             _ => Some(t as f64),
         })
     );
-    assert_eq!(
-        read(&lake, "h"),
-        expect(&all, |t, s| (s == "a").then_some(3.0 * t as f64))
-    );
+    assert_eq!(read(&lake, "h"), expect(&all, |t, s| (s == "a").then_some(3.0 * t as f64)));
 }
 
 #[test]
 fn overlap_merge_updates_only_the_input_features() {
     let (dir, lake) = create();
-    add(
-        &lake,
-        frame(&keys(1..=4, &["a", "b"]), &[("f", 1.0), ("h", 3.0)]),
-        OverlapMode::Copy,
-    );
+    add(&lake, frame(&keys(1..=4, &["a", "b"]), &[("f", 1.0), ("h", 3.0)]), OverlapMode::Copy);
     let addr = feature_metadata(&lake)[0].2.clone();
-    add(
-        &lake,
-        frame(&[(2, "a"), (3, "a"), (5, "a")], &[("f", 10.0)]),
-        OverlapMode::Merge,
-    );
+    add(&lake, frame(&[(2, "a"), (3, "a"), (5, "a")], &[("f", 10.0)]), OverlapMode::Merge);
     check_invariant(dir.path());
     let mut all = keys(1..=4, &["a", "b"]);
     all.push((5, "a"));
@@ -449,10 +309,7 @@ fn overlap_merge_updates_only_the_input_features() {
             _ => Some(t as f64),
         })
     );
-    assert_eq!(
-        read(&lake, "h"),
-        expect(&all, |t, _| (t <= 4).then_some(3.0 * t as f64))
-    );
+    assert_eq!(read(&lake, "h"), expect(&all, |t, _| (t <= 4).then_some(3.0 * t as f64)));
     let fm = feature_metadata(&lake);
     let f: Vec<_> = fm.iter().filter(|r| r.0 == "f").collect();
     assert_eq!((f[1].1, &f[1].2), (1, &addr), "merge keeps the table");
@@ -461,34 +318,15 @@ fn overlap_merge_updates_only_the_input_features() {
 #[test]
 fn padding_reaches_every_covering_table_once() {
     let (dir, lake) = create();
-    add(
-        &lake,
-        frame(&keys(1..=2, &["a"]), &[("f", 1.0)]),
-        OverlapMode::Copy,
-    );
-    add(
-        &lake,
-        frame(&keys(3..=4, &["a"]), &[("f", 1.0)]),
-        OverlapMode::Copy,
-    );
-    add(
-        &lake,
-        frame(&keys(1..=2, &["a"]), &[("g", 2.0)]),
-        OverlapMode::Copy,
-    );
+    add(&lake, frame(&keys(1..=2, &["a"]), &[("f", 1.0)]), OverlapMode::Copy);
+    add(&lake, frame(&keys(3..=4, &["a"]), &[("f", 1.0)]), OverlapMode::Copy);
+    add(&lake, frame(&keys(1..=2, &["a"]), &[("g", 2.0)]), OverlapMode::Copy);
     // f has two table metadata rows; new keys at 1 and 3 pad f once and g only at 1.
-    lake.add_index_rows(vec![frame(&[(1, "b"), (3, "b")], &[("ignored", 1.0)])])
-        .unwrap();
+    lake.add_index_rows(vec![frame(&[(1, "b"), (3, "b")], &[("ignored", 1.0)])]).unwrap();
     check_invariant(dir.path());
     let all = [(1, "a"), (1, "b"), (2, "a"), (3, "a"), (3, "b"), (4, "a")];
-    assert_eq!(
-        read(&lake, "f"),
-        expect(&all, |t, s| (s == "a").then_some(t as f64))
-    );
-    assert_eq!(
-        read(&lake, "g"),
-        expect(&all, |t, s| (s == "a" && t <= 2).then_some(2.0 * t as f64))
-    );
+    assert_eq!(read(&lake, "f"), expect(&all, |t, s| (s == "a").then_some(t as f64)));
+    assert_eq!(read(&lake, "g"), expect(&all, |t, s| (s == "a" && t <= 2).then_some(2.0 * t as f64)));
     assert_eq!(feature_metadata(&lake).len(), 2);
 }
 
@@ -503,12 +341,7 @@ fn input_is_cleaned_and_validated() {
     let batch = RecordBatch::try_new(
         schema.clone(),
         vec![
-            Arc::new(StringArray::from(vec![
-                Some("a"),
-                Some("a"),
-                None,
-                Some("a"),
-            ])),
+            Arc::new(StringArray::from(vec![Some("a"), Some("a"), None, Some("a")])),
             Arc::new(Int32Array::from(vec![Some(2), Some(2), Some(3), Some(1)])),
             Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0, 4.0])),
         ],
@@ -518,11 +351,7 @@ fn input_is_cleaned_and_validated() {
     check_invariant(dir.path());
     assert_eq!(
         read(&lake, "f"),
-        expect(&[(1, "a"), (2, "a")], |t, _| Some(if t == 1 {
-            4.0
-        } else {
-            1.0
-        }))
+        expect(&[(1, "a"), (2, "a")], |t, _| Some(if t == 1 { 4.0 } else { 1.0 }))
     );
 
     let err = lake.add(vec![], &AddOptions::default()).unwrap_err();
@@ -535,30 +364,21 @@ fn input_is_cleaned_and_validated() {
             Field::new("ts", DataType::Float64, true),
             Field::new("sym", DataType::Utf8, true),
         ])),
-        vec![
-            Arc::new(Float64Array::from(vec![1.5])),
-            Arc::new(StringArray::from(vec!["a"])),
-        ],
+        vec![Arc::new(Float64Array::from(vec![1.5])), Arc::new(StringArray::from(vec!["a"]))],
     )
     .unwrap();
     let err = lake.add_index_rows(vec![floats]).unwrap_err();
     assert!(matches!(err, Error::UnsupportedInput(_)), "{err}");
     let mut options = AddOptions::default();
     options.feature_params = Some("[1]".into());
-    let err = lake
-        .add(vec![frame(&[(1, "a")], &[("f", 1.0)])], &options)
-        .unwrap_err();
+    let err = lake.add(vec![frame(&[(1, "a")], &[("f", 1.0)])], &options).unwrap_err();
     assert!(matches!(err, Error::InvalidArgument(_)), "{err}");
 }
 
 #[test]
 fn unsupported_input_writes_nothing() {
     let (dir, lake) = create();
-    add(
-        &lake,
-        frame(&keys(1..=2, &["a"]), &[("f", 1.0)]),
-        OverlapMode::Copy,
-    );
+    add(&lake, frame(&keys(1..=2, &["a"]), &[("f", 1.0)]), OverlapMode::Copy);
     let before = commits(dir.path());
     // Unsigned columns are stored as the signed type of the same width, so u64::MAX does not fit.
     let row = keys(3..=3, &["a"]);
@@ -575,33 +395,22 @@ fn unsupported_input_writes_nothing() {
     let batch = with_feature(&row, "u", Arc::new(UInt16Array::from(vec![255])));
     lake.add(vec![batch], &AddOptions::default()).unwrap();
     let u = collect(lake.read(&["u"], &[], &Dnf::default()).unwrap());
-    assert_eq!(
-        u.schema().field_with_name("u").unwrap().data_type(),
-        &DataType::Int16
-    );
+    assert_eq!(u.schema().field_with_name("u").unwrap().data_type(), &DataType::Int16);
 }
 
 #[test]
 fn new_index_values_can_be_disallowed() {
     let (dir, lake) = create();
-    add(
-        &lake,
-        frame(&keys(1..=3, &["a", "b"]), &[("f", 1.0)]),
-        OverlapMode::Copy,
-    );
+    add(&lake, frame(&keys(1..=3, &["a", "b"]), &[("f", 1.0)]), OverlapMode::Copy);
     let before = commits(dir.path());
     let mut options = AddOptions::default();
     options.allow_new_index_values = false;
-    let err = error(lake.add(
-        vec![frame(&[(2, "a"), (2, "c"), (4, "a")], &[("g", 1.0)])],
-        &options,
-    ));
+    let err = error(lake.add(vec![frame(&[(2, "a"), (2, "c"), (4, "a")], &[("g", 1.0)])], &options));
     assert!(matches!(err, Error::InvalidArgument(_)), "{err}");
     assert!(err.to_string().contains("2 input keys"), "{err}");
     assert_eq!(commits(dir.path()), before);
 
-    lake.add(vec![frame(&[(2, "a"), (3, "b")], &[("g", 10.0)])], &options)
-        .unwrap();
+    lake.add(vec![frame(&[(2, "a"), (3, "b")], &[("g", 10.0)])], &options).unwrap();
     check_invariant(dir.path());
     assert_eq!(
         read(&lake, "g"),
@@ -620,12 +429,10 @@ fn targets_and_metadata_options_are_recorded() {
     options.signal_type = SignalType::Target;
     options.overlap_mode = OverlapMode::Copy;
     options.feature_params = Some("{\"w\": 1}".into());
-    lake.add(vec![frame(&keys(1..=2, &["a"]), &[("y", 1.0)])], &options)
-        .unwrap();
+    lake.add(vec![frame(&keys(1..=2, &["a"]), &[("y", 1.0)])], &options).unwrap();
     let mut target = AddOptions::default();
     target.signal_type = SignalType::Target;
-    lake.add(vec![frame(&keys(1..=1, &["a"]), &[("y", 5.0)])], &target)
-        .unwrap();
+    lake.add(vec![frame(&keys(1..=1, &["a"]), &[("y", 5.0)])], &target).unwrap();
     check_invariant(dir.path());
     let fm = feature_metadata(&lake);
     assert_eq!(fm[0].3, "target");
@@ -634,10 +441,7 @@ fn targets_and_metadata_options_are_recorded() {
     assert_eq!(fm[1].4, "{\"w\": 1}", "a new version keeps the parameters");
     let batch = collect(lake.read(&[], &["y"], &Dnf::default()).unwrap());
     assert_eq!(batch.num_rows(), 2);
-    let owners = strings(
-        &collect(lake.feature_metadata(&Dnf::default()).unwrap()),
-        "owner",
-    );
+    let owners = strings(&collect(lake.feature_metadata(&Dnf::default()).unwrap()), "owner");
     assert!(owners.contains(&Some("me".into())));
     assert!(owners.contains(&Some("missing_owner".into())));
 }
@@ -647,33 +451,17 @@ fn targets_and_metadata_options_are_recorded() {
 fn a_failed_commit_is_rolled_back() {
     use std::os::unix::fs::PermissionsExt;
     let (dir, lake) = create();
-    add(
-        &lake,
-        frame(&keys(1..=2, &["a"]), &[("f", 1.0)]),
-        OverlapMode::Copy,
-    );
+    add(&lake, frame(&keys(1..=2, &["a"]), &[("f", 1.0)]), OverlapMode::Copy);
     let log = dir.path().join("index").join("_delta_log");
     std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let result = lake.add(
-        vec![frame(&keys(3..=3, &["a"]), &[("f", 1.0)])],
-        &AddOptions::default(),
-    );
+    let result = lake.add(vec![frame(&keys(3..=3, &["a"]), &[("f", 1.0)])], &AddOptions::default());
     std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o755)).unwrap();
     match result.unwrap_err() {
-        Error::Write {
-            phase, committed, ..
-        } => assert_eq!(
-            (phase.as_str(), committed.len()),
-            ("writing table index (rolled back)", 0)
-        ),
+        Error::Write { phase, committed, .. } => assert_eq!((phase.as_str(), committed.len()), ("writing table index (rolled back)", 0)),
         other => panic!("expected a write error, got {other}"),
     }
     check_invariant(dir.path());
-    add(
-        &lake,
-        frame(&keys(3..=3, &["a"]), &[("f", 2.0)]),
-        OverlapMode::Copy,
-    );
+    add(&lake, frame(&keys(3..=3, &["a"]), &[("f", 2.0)]), OverlapMode::Copy);
     let f: Vec<_> = read(&lake, "f").into_values().collect();
     assert_eq!(f, [Some(1.0), Some(2.0), Some(6.0)]);
 }
@@ -681,21 +469,12 @@ fn a_failed_commit_is_rolled_back() {
 /// Writes covering every kind of commit, then every feature read back.
 fn scenario(lake: &Lake) -> (RecordBatch, Vec<(String, i64, String)>) {
     use OverlapMode::{Copy, Merge};
-    add(
-        lake,
-        frame(&keys(1..=3, &["a", "b"]), &[("f", 1.0), ("g", 2.0)]),
-        Copy,
-    );
+    add(lake, frame(&keys(1..=3, &["a", "b"]), &[("f", 1.0), ("g", 2.0)]), Copy);
     add(lake, frame(&keys(1..=5, &["a"]), &[("h", 3.0)]), Copy);
-    add(
-        lake,
-        frame(&keys(4..=6, &["a", "b"]), &[("f", 4.0), ("g", 5.0)]),
-        Copy,
-    );
+    add(lake, frame(&keys(4..=6, &["a", "b"]), &[("f", 4.0), ("g", 5.0)]), Copy);
     add(lake, frame(&keys(2..=3, &["a"]), &[("f", 6.0)]), Merge);
     add(lake, frame(&keys(2..=3, &["b", "c"]), &[("h", 7.0)]), Copy);
-    lake.add_index_rows(vec![frame(&keys(7..=7, &["a"]), &[])])
-        .unwrap();
+    lake.add_index_rows(vec![frame(&keys(7..=7, &["a"]), &[])]).unwrap();
     add(lake, frame(&keys(3..=4, &["d"]), &[("g", 8.0)]), Merge);
     let batch = collect(lake.read(&["f", "g", "h"], &[], &Dnf::default()).unwrap());
     let metadata = feature_metadata(lake)
@@ -743,19 +522,10 @@ impl TableStore for Reversed {
     }
 
     async fn open(&self, name: &str) -> Result<Option<Box<dyn StoredTable>>, Error> {
-        Ok(self
-            .0
-            .open(name)
-            .await?
-            .map(|t| Box::new(ReversedTable(t)) as Box<dyn StoredTable>))
+        Ok(self.0.open(name).await?.map(|t| Box::new(ReversedTable(t)) as Box<dyn StoredTable>))
     }
 
-    async fn create(
-        &self,
-        name: &str,
-        batch: RecordBatch,
-        options: &CreateOptions,
-    ) -> Result<(), Error> {
+    async fn create(&self, name: &str, batch: RecordBatch, options: &CreateOptions) -> Result<(), Error> {
         self.0.create(name, batch, options).await
     }
 }
@@ -766,21 +536,12 @@ impl StoredTable for ReversedTable {
         self.0.schema()
     }
 
-    async fn scan(
-        &self,
-        columns: Option<&[String]>,
-        dnf: &Dnf,
-        batch_size: usize,
-    ) -> Result<TableScan, Error> {
+    async fn scan(&self, columns: Option<&[String]>, dnf: &Dnf, batch_size: usize) -> Result<TableScan, Error> {
         let scan = self.0.scan(columns, dnf, batch_size).await?;
         let schema = scan.schema;
         let batch = concat_batches(&schema, &scan.stream.try_collect::<Vec<_>>().await?)?;
         let reversed = UInt32Array::from_iter_values((0..batch.num_rows() as u32).rev());
-        let columns = batch
-            .columns()
-            .iter()
-            .map(|c| take(c, &reversed, None))
-            .collect::<Result<Vec<_>, _>>()?;
+        let columns = batch.columns().iter().map(|c| take(c, &reversed, None)).collect::<Result<Vec<_>, _>>()?;
         let batch = RecordBatch::try_new(schema.clone(), columns)?;
         Ok(TableScan {
             schema,
@@ -796,23 +557,12 @@ impl StoredTable for ReversedTable {
         self.0.append_merging(batch).await
     }
 
-    async fn merge(
-        self: Box<Self>,
-        source: RecordBatch,
-        keys: &[String],
-        update: &[String],
-    ) -> Result<(), Error> {
+    async fn merge(self: Box<Self>, source: RecordBatch, keys: &[String], update: &[String]) -> Result<(), Error> {
         self.0.merge(source, keys, update).await
     }
 
-    async fn set_column_metadata(
-        self: Box<Self>,
-        column: &str,
-        metadata: HashMap<String, String>,
-    ) -> Result<Box<dyn StoredTable>, Error> {
-        Ok(Box::new(ReversedTable(
-            self.0.set_column_metadata(column, metadata).await?,
-        )))
+    async fn set_column_metadata(self: Box<Self>, column: &str, metadata: HashMap<String, String>) -> Result<Box<dyn StoredTable>, Error> {
+        Ok(Box::new(ReversedTable(self.0.set_column_metadata(column, metadata).await?)))
     }
 
     async fn restore(self: Box<Self>, at: i64) -> Result<bool, Error> {
@@ -823,8 +573,7 @@ impl StoredTable for ReversedTable {
 #[test]
 fn reads_do_not_depend_on_the_order_scans_return_rows_in() {
     let memory = MemoryStore::new();
-    let ordered =
-        Lake::create_with_store(Arc::new(memory.clone()), index_schema(), options()).unwrap();
+    let ordered = Lake::create_with_store(Arc::new(memory.clone()), index_schema(), options()).unwrap();
     let (batch, _) = scenario(&ordered);
     assert_ne!(
         scan_store(&Reversed(memory.clone()), "index", &["ts", "sym"]),
@@ -864,41 +613,16 @@ fn joined_keys() -> Vec<(i64, &'static str)> {
 /// Dense `f`, backward as-of `x` written three ways, and sparse `s`.
 fn joined_scenario(lake: &Lake) {
     let backward = Some(r#"{"strategy": "backward"}"#);
-    add(
-        lake,
-        frame(&keys(1..=4, &["a", "b"]), &[("f", 1.0)]),
-        OverlapMode::Copy,
-    );
+    add(lake, frame(&keys(1..=4, &["a", "b"]), &[("f", 1.0)]), OverlapMode::Copy);
     // A new as-of table is padded with the missing index keys up to its last key.
-    add_joined(
-        lake,
-        frame(&[(2, "a"), (4, "a")], &[("x", 10.0)]),
-        SignalType::AsOf,
-        backward,
-    );
+    add_joined(lake, frame(&[(2, "a"), (4, "a")], &[("x", 10.0)]), SignalType::AsOf, backward);
     // Keys new to the index are appended alone.
-    add_joined(
-        lake,
-        frame(&[(6, "a")], &[("x", 10.0)]),
-        SignalType::AsOf,
-        backward,
-    );
-    lake.add_index_rows(vec![frame(&keys(7..=7, &["a", "b"]), &[])])
-        .unwrap();
+    add_joined(lake, frame(&[(6, "a")], &[("x", 10.0)]), SignalType::AsOf, backward);
+    lake.add_index_rows(vec![frame(&keys(7..=7, &["a", "b"]), &[])]).unwrap();
     // An overwrite keeps the rows before and after it, without padding.
-    add_joined(
-        lake,
-        frame(&[(3, "a")], &[("x", 100.0)]),
-        SignalType::AsOf,
-        backward,
-    );
+    add_joined(lake, frame(&[(3, "a")], &[("x", 100.0)]), SignalType::AsOf, backward);
     // A new sparse table holds only the input rows.
-    add_joined(
-        lake,
-        frame(&[(2, "b"), (5, "b")], &[("s", 1.0)]),
-        SignalType::Sparse,
-        None,
-    );
+    add_joined(lake, frame(&[(2, "b"), (5, "b")], &[("s", 1.0)]), SignalType::Sparse, None);
 }
 
 #[test]
@@ -907,10 +631,7 @@ fn as_of_and_sparse_features_are_written_and_joined_to_the_index() {
     joined_scenario(&lake);
     check_invariant(dir.path());
     let all = joined_keys();
-    assert_eq!(
-        read(&lake, "f"),
-        expect(&all, |t, _| (t <= 4).then_some(t as f64))
-    );
+    assert_eq!(read(&lake, "f"), expect(&all, |t, _| (t <= 4).then_some(t as f64)));
     let x = |t: i64, s: &str| match (t, s) {
         (2, "a") => Some(20.0),
         (3, "a") => Some(300.0),
@@ -923,10 +644,7 @@ fn as_of_and_sparse_features_are_written_and_joined_to_the_index() {
     assert_eq!(read(&lake, "s"), expect(&all, s));
 
     let fm = feature_metadata(&lake);
-    let types: Vec<(&str, i64, &str, &str)> = fm
-        .iter()
-        .map(|(n, v, _, t, p)| (n.as_str(), *v, t.as_str(), p.as_str()))
-        .collect();
+    let types: Vec<(&str, i64, &str, &str)> = fm.iter().map(|(n, v, _, t, p)| (n.as_str(), *v, t.as_str(), p.as_str())).collect();
     assert_eq!(
         types,
         [
@@ -941,10 +659,7 @@ fn as_of_and_sparse_features_are_written_and_joined_to_the_index() {
     let x_table: BTreeSet<Key> = x_table.into_iter().collect();
     assert!(x_table.contains(&key(6, "a")) && x_table.contains(&key(1, "b")));
     assert!(!x_table.contains(&key(3, "b")) && !x_table.contains(&key(7, "a")));
-    assert_eq!(
-        key_list(&scan(dir.path(), &fm[1].2, &["ts", "sym"])),
-        [key(2, "b"), key(5, "b")]
-    );
+    assert_eq!(key_list(&scan(dir.path(), &fm[1].2, &["ts", "sym"])), [key(2, "b"), key(5, "b")]);
 
     // A filtered read matches the filtered full read: x at 7 still comes from 6.
     let dnf = Dnf(vec![vec![gamma_lake::Term {
@@ -953,10 +668,7 @@ fn as_of_and_sparse_features_are_written_and_joined_to_the_index() {
         values: Arc::new(Int64Array::from(vec![7])),
     }]]);
     let batch = collect(lake.read(&["x", "s"], &[], &dnf).unwrap());
-    assert_eq!(
-        values(&batch, "x"),
-        expect(&[(7, "a"), (7, "b")], |_, s| (s == "a").then_some(60.0))
-    );
+    assert_eq!(values(&batch, "x"), expect(&[(7, "a"), (7, "b")], |_, s| (s == "a").then_some(60.0)));
 }
 
 #[test]
@@ -964,17 +676,9 @@ fn reads_pin_versions_and_selected_rows() {
     let (_dir, lake) = create();
     joined_scenario(&lake);
     let all = joined_keys();
-    let batch = collect(
-        lake.read_versions(&[("x", 0), ("f", 0)], &Dnf::default())
-            .unwrap(),
-    );
+    let batch = collect(lake.read_versions(&[("x", 0), ("f", 0)], &Dnf::default()).unwrap());
     assert_eq!(
-        batch
-            .schema()
-            .fields()
-            .iter()
-            .map(|f| f.name().as_str())
-            .collect::<Vec<_>>(),
+        batch.schema().fields().iter().map(|f| f.name().as_str()).collect::<Vec<_>>(),
         ["x", "f", "ts", "sym"]
     );
     // Version 0 still holds the padding row at (3, "a").
@@ -985,18 +689,9 @@ fn reads_pin_versions_and_selected_rows() {
         _ => None,
     };
     assert_eq!(values(&batch, "x"), expect(&all, x0));
-    assert_eq!(
-        lake.read_versions_schema(&[("x", 1)])
-            .unwrap()
-            .field(0)
-            .name(),
-        "x"
-    );
+    assert_eq!(lake.read_versions_schema(&[("x", 1)]).unwrap().field(0).name(), "x");
     let err = error(lake.read_versions(&[("x", 2)], &Dnf::default()));
-    assert!(
-        matches!(err, Error::MissingFeatures(ref m) if m == &["x version 2"]),
-        "{err}"
-    );
+    assert!(matches!(err, Error::MissingFeatures(ref m) if m == &["x version 2"]), "{err}");
     let err = error(lake.read_versions(&[("x", 0), ("x", 1)], &Dnf::default()));
     assert!(matches!(err, Error::InvalidArgument(_)), "{err}");
 
@@ -1016,47 +711,28 @@ fn reads_pin_versions_and_selected_rows() {
     let x = values(&batch, "x");
     assert_eq!(x[&key(7, "a")], None, "nothing follows 7");
     assert_eq!(x[&key(4, "a")], Some(40.0));
-    assert_eq!(
-        x[&key(1, "a")],
-        None,
-        "the padded row at 1 is matched exactly"
-    );
+    assert_eq!(x[&key(1, "a")], None, "the padded row at 1 is matched exactly");
     let err = error(lake.read_selected(&[x1("runtime_computed_feature", "{}")], &Dnf::default()));
     assert!(matches!(err, Error::Unsupported { .. }), "{err}");
-    let err = error(lake.read_selected(
-        &[x1("as_of_feature", r#"{"strategy": "sideways"}"#)],
-        &Dnf::default(),
-    ));
+    let err = error(lake.read_selected(&[x1("as_of_feature", r#"{"strategy": "sideways"}"#)], &Dnf::default()));
     assert!(matches!(err, Error::InvalidArgument(_)), "{err}");
 }
 
 #[test]
 fn an_empty_selection_reads_the_index() {
     let (_dir, lake) = create();
-    add(
-        &lake,
-        frame(&keys(1..=3, &["a", "b"]), &[("f", 1.0)]),
-        OverlapMode::Copy,
-    );
+    add(&lake, frame(&keys(1..=3, &["a", "b"]), &[("f", 1.0)]), OverlapMode::Copy);
     let batch = collect(lake.read_selected(&[], &Dnf::default()).unwrap());
     let schema = batch.schema();
     let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
     assert_eq!(names, ["ts", "sym"]);
     let mut got = key_list(&batch);
     got.sort();
-    let want: Vec<Key> = keys(1..=3, &["a", "b"])
-        .into_iter()
-        .map(|(t, s)| (t, s.to_string()))
-        .collect();
+    let want: Vec<Key> = keys(1..=3, &["a", "b"]).into_iter().map(|(t, s)| (t, s.to_string())).collect();
     assert_eq!(got, want);
 }
 
-fn note(
-    name: &str,
-    addr: Option<&str>,
-    comment: Option<&str>,
-    tags: Option<&[&str]>,
-) -> Annotation {
+fn note(name: &str, addr: Option<&str>, comment: Option<&str>, tags: Option<&[&str]>) -> Annotation {
     Annotation {
         feature_name: name.into(),
         table_addr: addr.map(str::to_string),
@@ -1084,18 +760,11 @@ fn described(lake: &Lake, names: &[&str]) -> Vec<(Option<String>, Vec<String>)> 
 }
 
 fn n(comment: Option<&str>, tags: &[&str]) -> (Option<String>, Vec<String>) {
-    (
-        comment.map(str::to_string),
-        tags.iter().map(|s| s.to_string()).collect(),
-    )
+    (comment.map(str::to_string), tags.iter().map(|s| s.to_string()).collect())
 }
 
 fn addr_of(lake: &Lake, name: &str) -> String {
-    feature_metadata(lake)
-        .into_iter()
-        .rfind(|r| r.0 == name)
-        .unwrap()
-        .2
+    feature_metadata(lake).into_iter().rfind(|r| r.0 == name).unwrap().2
 }
 
 #[test]
@@ -1103,11 +772,7 @@ fn annotations_belong_to_feature_versions() {
     let (dir, lake) = create();
     let mut options = AddOptions::default();
     options.annotations = vec![note("f", None, Some("first f"), Some(&["raw"]))];
-    lake.add(
-        vec![frame(&keys(1..=3, &["a"]), &[("f", 1.0), ("g", 2.0)])],
-        &options,
-    )
-    .unwrap();
+    lake.add(vec![frame(&keys(1..=3, &["a"]), &[("f", 1.0), ("g", 2.0)])], &options).unwrap();
     let first = addr_of(&lake, "f");
     lake.annotate(&[
         note("g", None, Some("g"), None),
@@ -1115,48 +780,23 @@ fn annotations_belong_to_feature_versions() {
         note("f", None, None, None),
     ])
     .unwrap();
-    assert_eq!(
-        described(&lake, &["g", "f"]),
-        [n(Some("g"), &["x", "y"]), n(Some("first f"), &["raw"])]
-    );
+    assert_eq!(described(&lake, &["g", "f"]), [n(Some("g"), &["x", "y"]), n(Some("first f"), &["raw"])]);
     // Merges and padding rewrite the table but keep its annotations.
-    add(
-        &lake,
-        frame(&keys(2..=3, &["a"]), &[("g", 5.0)]),
-        OverlapMode::Merge,
-    );
-    lake.add_index_rows(vec![frame(&keys(4..=4, &["a"]), &[])])
-        .unwrap();
-    add(
-        &lake,
-        frame(&keys(5..=5, &["a"]), &[("h", 1.0)]),
-        OverlapMode::Copy,
-    );
+    add(&lake, frame(&keys(2..=3, &["a"]), &[("g", 5.0)]), OverlapMode::Merge);
+    lake.add_index_rows(vec![frame(&keys(4..=4, &["a"]), &[])]).unwrap();
+    add(&lake, frame(&keys(5..=5, &["a"]), &[("h", 1.0)]), OverlapMode::Copy);
     assert_eq!(addr_of(&lake, "g"), first);
     assert_eq!(described(&lake, &["g"]), [n(Some("g"), &["x", "y"])]);
     // A new version of f starts without annotations; the old one keeps them.
-    add(
-        &lake,
-        frame(&keys(1..=2, &["a"]), &[("f", 3.0)]),
-        OverlapMode::Copy,
-    );
+    add(&lake, frame(&keys(1..=2, &["a"]), &[("f", 3.0)]), OverlapMode::Copy);
     let second = addr_of(&lake, "f");
     assert_ne!(second, first);
     assert_eq!(described(&lake, &["f"]), [n(None, &[])]);
-    lake.annotate(&[note("f", Some(&first), Some("old f"), None)])
-        .unwrap();
-    let pairs = [
-        ("f", first.as_str()),
-        ("f", second.as_str()),
-        ("g", first.as_str()),
-    ];
+    lake.annotate(&[note("f", Some(&first), Some("old f"), None)]).unwrap();
+    let pairs = [("f", first.as_str()), ("f", second.as_str()), ("g", first.as_str())];
     assert_eq!(
         notes(&lake.annotations(&pairs).unwrap()),
-        [
-            n(Some("old f"), &["raw"]),
-            n(None, &[]),
-            n(Some("g"), &["x", "y"])
-        ]
+        [n(Some("old f"), &["raw"]), n(None, &[]), n(Some("g"), &["x", "y"])]
     );
     // An empty selection describes every feature.
     let all = lake.describe(&[]).unwrap();
@@ -1175,23 +815,13 @@ fn annotations_belong_to_feature_versions() {
 #[test]
 fn bad_annotations_store_nothing() {
     let (dir, lake) = create();
-    add(
-        &lake,
-        frame(&keys(1..=2, &["a"]), &[("f", 1.0)]),
-        OverlapMode::Copy,
-    );
+    add(&lake, frame(&keys(1..=2, &["a"]), &[("f", 1.0)]), OverlapMode::Copy);
     let before = commits(dir.path());
     let addr = addr_of(&lake, "f");
     let bad = [
-        vec![
-            note("f", None, Some("ok"), None),
-            note("nope", None, Some("x"), None),
-        ],
+        vec![note("f", None, Some("ok"), None), note("nope", None, Some("x"), None)],
         vec![note("f", Some("not_a_table"), Some("x"), None)],
-        vec![
-            note("f", None, Some("ok"), None),
-            note("ts", Some(&addr), Some("x"), None),
-        ],
+        vec![note("f", None, Some("ok"), None), note("ts", Some(&addr), Some("x"), None)],
     ];
     for annotations in bad {
         assert!(lake.annotate(&annotations).is_err(), "{annotations:?}");
@@ -1208,10 +838,7 @@ fn bad_annotations_store_nothing() {
         let mut options = AddOptions::default();
         options.annotations = vec![annotation];
         let input = vec![frame(&keys(3..=3, &["a"]), &[("f", 1.0)])];
-        assert!(matches!(
-            error(lake.add(input, &options)),
-            Error::InvalidArgument(_)
-        ));
+        assert!(matches!(error(lake.add(input, &options)), Error::InvalidArgument(_)));
     }
     assert_eq!(commits(dir.path()), before);
     assert_eq!(described(&lake, &["f"]), [n(None, &[])]);
@@ -1220,56 +847,25 @@ fn bad_annotations_store_nothing() {
 #[test]
 fn restore_undoes_later_writes_and_leaves_untouched_tables() {
     for (_dir, lake, store) in lakes() {
-        add(
-            &lake,
-            frame(&keys(1..=3, &["a"]), &[("f", 1.0)]),
-            OverlapMode::Copy,
-        );
-        add(
-            &lake,
-            frame(&keys(1..=3, &["a"]), &[("g", 2.0)]),
-            OverlapMode::Copy,
-        );
-        lake.annotate(&[note("f", None, Some("before"), None)])
-            .unwrap();
+        add(&lake, frame(&keys(1..=3, &["a"]), &[("f", 1.0)]), OverlapMode::Copy);
+        add(&lake, frame(&keys(1..=3, &["a"]), &[("g", 2.0)]), OverlapMode::Copy);
+        lake.annotate(&[note("f", None, Some("before"), None)]).unwrap();
         let cutoff = tick();
         let metadata = feature_metadata(&lake);
         // A bad merge into f's table, an annotation, a new index row and a new feature;
         // g's table gets no later commit.
-        add(
-            &lake,
-            frame(&keys(2..=3, &["a"]), &[("f", 9.0)]),
-            OverlapMode::Merge,
-        );
-        lake.annotate(&[note("f", None, Some("after"), None)])
-            .unwrap();
-        add(
-            &lake,
-            frame(&keys(4..=4, &["b"]), &[("h", 1.0)]),
-            OverlapMode::Copy,
-        );
+        add(&lake, frame(&keys(2..=3, &["a"]), &[("f", 9.0)]), OverlapMode::Merge);
+        lake.annotate(&[note("f", None, Some("after"), None)]).unwrap();
+        add(&lake, frame(&keys(4..=4, &["b"]), &[("h", 1.0)]), OverlapMode::Copy);
         lake.restore(cutoff).unwrap();
         assert_eq!(feature_metadata(&lake), metadata);
-        assert_eq!(
-            read(&lake, "f"),
-            expect(&keys(1..=3, &["a"]), |t, _| Some(t as f64))
-        );
-        assert_eq!(
-            read(&lake, "g"),
-            expect(&keys(1..=3, &["a"]), |t, _| Some(t as f64 * 2.0))
-        );
+        assert_eq!(read(&lake, "f"), expect(&keys(1..=3, &["a"]), |t, _| Some(t as f64)));
+        assert_eq!(read(&lake, "g"), expect(&keys(1..=3, &["a"]), |t, _| Some(t as f64 * 2.0)));
         assert_eq!(described(&lake, &["f"]), [n(Some("before"), &[])]);
-        assert!(matches!(
-            error(lake.read(&["h"], &[], &Dnf::default())),
-            Error::MissingFeatures(_)
-        ));
+        assert!(matches!(error(lake.read(&["h"], &[], &Dnf::default())), Error::MissingFeatures(_)));
         check_store_invariant(store.as_ref());
         // Writing continues from the restored lake.
-        add(
-            &lake,
-            frame(&keys(4..=4, &["a"]), &[("f", 1.0)]),
-            OverlapMode::Copy,
-        );
+        add(&lake, frame(&keys(4..=4, &["a"]), &[("f", 1.0)]), OverlapMode::Copy);
         check_store_invariant(store.as_ref());
     }
 }
@@ -1279,29 +875,17 @@ fn lakes() -> Vec<(Option<TempDir>, Lake, Arc<dyn TableStore>)> {
     let (dir, delta_lake) = create();
     let delta_store: Arc<dyn TableStore> = Arc::new(delta(dir.path()));
     let memory = MemoryStore::new();
-    let memory_lake =
-        Lake::create_with_store(Arc::new(memory.clone()), index_schema(), options()).unwrap();
-    vec![
-        (Some(dir), delta_lake, delta_store),
-        (None, memory_lake, Arc::new(memory)),
-    ]
+    let memory_lake = Lake::create_with_store(Arc::new(memory.clone()), index_schema(), options()).unwrap();
+    vec![(Some(dir), delta_lake, delta_store), (None, memory_lake, Arc::new(memory))]
 }
 
 #[test]
 fn consolidation_moves_features_into_one_table_and_keeps_reads() {
     for (_dir, lake, store) in lakes() {
         let (before, _) = scenario(&lake);
-        add_joined(
-            &lake,
-            frame(&keys(2..=2, &["a"]), &[("s", 1.0)]),
-            SignalType::Sparse,
-            None,
-        );
-        lake.annotate(&[
-            note("f", None, Some("f"), Some(&["x"])),
-            note("h", None, None, Some(&["y"])),
-        ])
-        .unwrap();
+        add_joined(&lake, frame(&keys(2..=2, &["a"]), &[("s", 1.0)]), SignalType::Sparse, None);
+        lake.annotate(&[note("f", None, Some("f"), Some(&["x"])), note("h", None, None, Some(&["y"]))])
+            .unwrap();
         let old = feature_metadata(&lake);
         assert_ne!(addr_of(&lake, "f"), addr_of(&lake, "h"));
         let addr = lake.consolidate(&["f", "g", "h", "f"]).unwrap().unwrap();
@@ -1311,15 +895,9 @@ fn consolidation_moves_features_into_one_table_and_keeps_reads() {
         for name in ["f", "g", "h"] {
             let was = old.iter().rfind(|r| r.0 == name).unwrap();
             let now = new.iter().rfind(|r| r.0 == name).unwrap();
-            assert_eq!(
-                (now.1, &now.2, &now.3, &now.4),
-                (was.1 + 1, &addr, &was.3, &was.4)
-            );
+            assert_eq!((now.1, &now.2, &now.3, &now.4), (was.1 + 1, &addr, &was.3, &was.4));
         }
-        assert_eq!(
-            described(&lake, &["f", "g", "h"]),
-            [n(Some("f"), &["x"]), n(None, &[]), n(None, &["y"])]
-        );
+        assert_eq!(described(&lake, &["f", "g", "h"]), [n(Some("f"), &["x"]), n(None, &[]), n(None, &["y"])]);
         check_store_invariant(store.as_ref());
         assert_eq!(lake.consolidate(&["f", "h"]).unwrap(), None);
         assert!(matches!(
@@ -1331,13 +909,8 @@ fn consolidation_moves_features_into_one_table_and_keeps_reads() {
             Error::InvalidArgument(m) if m.contains("sparse_feature")
         ));
         // Later writes reach the consolidated table.
-        lake.add_index_rows(vec![frame(&keys(8..=8, &["a"]), &[])])
-            .unwrap();
-        add(
-            &lake,
-            frame(&keys(2..=2, &["a"]), &[("g", 1.0)]),
-            OverlapMode::Merge,
-        );
+        lake.add_index_rows(vec![frame(&keys(8..=8, &["a"]), &[])]).unwrap();
+        add(&lake, frame(&keys(2..=2, &["a"]), &[("g", 1.0)]), OverlapMode::Merge);
         check_store_invariant(store.as_ref());
         assert_eq!(read(&lake, "g")[&key(2, "a")], Some(2.0));
         assert_eq!(read(&lake, "f")[&key(8, "a")], None);
@@ -1355,35 +928,18 @@ fn expression(name: &str, roots: &[&str]) -> Expression {
 #[test]
 fn runtime_computed_features_are_registered_and_not_read() {
     for (dir, lake, _) in lakes() {
-        add(
-            &lake,
-            frame(&keys(0..3, &["a"]), &[("f", 1.0)]),
-            OverlapMode::Copy,
-        );
+        add(&lake, frame(&keys(0..3, &["a"]), &[("f", 1.0)]), OverlapMode::Copy);
         let exprs = [expression("c", &["f", "d"]), expression("d", &["f"])];
         lake.add_expressions(&exprs, "me").unwrap();
         let rows = feature_metadata(&lake);
         let rc: Vec<_> = rows.iter().filter(|r| r.0 != "f").cloned().collect();
         let row = |n: &str| {
             let params = format!("{n} payload");
-            (
-                n.to_string(),
-                0,
-                "n/a".into(),
-                "runtime_computed".into(),
-                params,
-            )
+            (n.to_string(), 0, "n/a".into(), "runtime_computed".into(), params)
         };
         assert_eq!(rc, [row("c"), row("d")]);
         let fm = collect(lake.feature_metadata(&Dnf::default()).unwrap());
-        assert_eq!(
-            strings(&fm, "owner")
-                .iter()
-                .flatten()
-                .filter(|o| *o == "me")
-                .count(),
-            2
-        );
+        assert_eq!(strings(&fm, "owner").iter().flatten().filter(|o| *o == "me").count(), 2);
 
         let again = error(lake.add_expressions(&[expression("c", &["f"])], "me"));
         assert!(matches!(again, Error::InvalidArgument(_)), "{again}");
@@ -1431,37 +987,16 @@ fn nested_features_are_stored_and_widened() {
     use gamma_lake::arrow::array::{ListArray, StructArray};
     use gamma_lake::arrow::datatypes::Int32Type;
     for (_dir, lake, _) in lakes() {
-        let list = ListArray::from_iter_primitive::<Int32Type, _, _>(vec![
-            Some(vec![Some(1), Some(2)]),
-            None,
-        ]);
-        add(
-            &lake,
-            with_feature(&keys(1..=2, &["a"]), "l", Arc::new(list)),
-            OverlapMode::Copy,
-        );
+        let list = ListArray::from_iter_primitive::<Int32Type, _, _>(vec![Some(vec![Some(1), Some(2)]), None]);
+        add(&lake, with_feature(&keys(1..=2, &["a"]), "l", Arc::new(list)), OverlapMode::Copy);
         let x: ArrayRef = Arc::new(Int32Array::from(vec![Some(1), None]));
         let s = StructArray::from(vec![(Arc::new(Field::new("x", DataType::Int32, true)), x)]);
-        add(
-            &lake,
-            with_feature(&keys(1..=2, &["a"]), "s", Arc::new(s)),
-            OverlapMode::Copy,
-        );
+        add(&lake, with_feature(&keys(1..=2, &["a"]), "s", Arc::new(s)), OverlapMode::Copy);
         // Copy mode stores l at the wider item type.
         let wider = ListArray::from_iter_primitive::<Int64Type, _, _>(vec![Some(vec![Some(3)])]);
-        add(
-            &lake,
-            with_feature(&keys(2..=2, &["a"]), "l", Arc::new(wider)),
-            OverlapMode::Copy,
-        );
+        add(&lake, with_feature(&keys(2..=2, &["a"]), "l", Arc::new(wider)), OverlapMode::Copy);
         let batch = collect(lake.read(&["l", "s"], &[], &Dnf::default()).unwrap());
-        let DataType::List(item) = batch
-            .schema()
-            .field_with_name("l")
-            .unwrap()
-            .data_type()
-            .clone()
-        else {
+        let DataType::List(item) = batch.schema().field_with_name("l").unwrap().data_type().clone() else {
             panic!("l is not a list")
         };
         assert_eq!(item.data_type(), &DataType::Int64);
@@ -1490,23 +1025,13 @@ fn copy_mode_promotes_numbers_as_polars_does() {
         // 2^24 + 1 is the smallest integer a Float32 cannot hold.
         let first_values: ArrayRef = Arc::new(Int64Array::from(vec![16_777_217, 2]));
         let first = cast(&first_values, &stored).unwrap();
-        add(
-            &lake,
-            with_feature(&keys(1..=2, &["a"]), "f", first),
-            OverlapMode::Copy,
-        );
+        add(&lake, with_feature(&keys(1..=2, &["a"]), "f", first), OverlapMode::Copy);
         let second: ArrayRef = Arc::new(Int64Array::from(vec![3]));
         let second = cast(&second, &incoming).unwrap();
-        let result = lake.add(
-            vec![with_feature(&keys(2..=2, &["a"]), "f", second)],
-            &AddOptions::default(),
-        );
+        let result = lake.add(vec![with_feature(&keys(2..=2, &["a"]), "f", second)], &AddOptions::default());
         let Some(want) = want else {
             let err = error(result);
-            assert!(
-                matches!(err, Error::UnsupportedInput(_)),
-                "{stored} {incoming}: {err}"
-            );
+            assert!(matches!(err, Error::UnsupportedInput(_)), "{stored} {incoming}: {err}");
             continue;
         };
         result.unwrap();
@@ -1517,10 +1042,7 @@ fn copy_mode_promotes_numbers_as_polars_does() {
         let first = cast(&cast(&first_values, &stored).unwrap(), &Float64).unwrap();
         assert_eq!(
             f.as_primitive::<Float64Type>().iter().collect::<Vec<_>>(),
-            [
-                first.as_primitive::<Float64Type>().iter().next().unwrap(),
-                Some(3.0)
-            ],
+            [first.as_primitive::<Float64Type>().iter().next().unwrap(), Some(3.0)],
             "{stored} + {incoming}"
         );
     }
@@ -1535,11 +1057,7 @@ fn floating_point_sort_keys_are_rejected() {
         let mut options = options();
         options.primary_sort_key = primary_sort_key.into();
         let schema = Arc::new(Schema::new(fields.to_vec()));
-        let err = error(Lake::create_with_store(
-            Arc::new(MemoryStore::new()),
-            schema,
-            options,
-        ));
+        let err = error(Lake::create_with_store(Arc::new(MemoryStore::new()), schema, options));
         assert!(matches!(err, Error::InvalidArgument(_)), "{err}");
     }
 }
@@ -1557,19 +1075,10 @@ fn as_of_parameters_are_checked_before_writing() {
         options.signal_type = SignalType::AsOf;
         options.feature_params = Some(params.into());
         let err = error(lake.add(vec![batch()], &options));
-        assert_eq!(
-            matches!(err, Error::InvalidArgument(_)),
-            invalid,
-            "{params}: {err}"
-        );
+        assert_eq!(matches!(err, Error::InvalidArgument(_)), invalid, "{params}: {err}");
         assert!(lake.read(&["a"], &[], &Dnf::default()).is_err());
     }
-    add_joined(
-        &lake,
-        batch(),
-        SignalType::AsOf,
-        Some(r#"{"tolerance": 1}"#),
-    );
+    add_joined(&lake, batch(), SignalType::AsOf, Some(r#"{"tolerance": 1}"#));
 
     // A string primary key cannot be matched as of, whatever the parameters.
     let lake = memory_lake("sym");
@@ -1588,14 +1097,7 @@ fn add_as(lake: &Lake, batch: RecordBatch, signal_type: SignalType, mode: Overla
 
 /// Records version `version` of `name` in table `addr` as `signal_type`, as 0.2 did when a
 /// merge-mode write changed the signal type of a feature in the feature's own table.
-fn record_version(
-    dir: &Path,
-    name: &str,
-    version: i64,
-    addr: &str,
-    signal_type: &str,
-    params: &str,
-) {
+fn record_version(dir: &Path, name: &str, version: i64, addr: &str, signal_type: &str, params: &str) {
     let store = delta(dir);
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
@@ -1630,11 +1132,7 @@ fn record_version(
 #[test]
 fn writes_that_change_the_kind_of_a_feature_fail_and_write_nothing() {
     let backward = Some(r#"{"strategy": "backward"}"#);
-    let kinds = [
-        (SignalType::Feature, None),
-        (SignalType::AsOf, backward),
-        (SignalType::Sparse, None),
-    ];
+    let kinds = [(SignalType::Feature, None), (SignalType::AsOf, backward), (SignalType::Sparse, None)];
     for (stored, stored_params) in kinds {
         for (written, params) in kinds.into_iter().filter(|(w, _)| *w != stored) {
             let (dir, lake) = create();
@@ -1652,26 +1150,15 @@ fn writes_that_change_the_kind_of_a_feature_fail_and_write_nothing() {
                 options.feature_params = params.map(str::to_string);
                 options.overlap_mode = mode;
                 let err = error(lake.add(vec![frame(&rows, &[("f", 2.0)])], &options));
-                assert!(
-                    matches!(err, Error::InvalidArgument(_)),
-                    "{stored:?} written as {written:?}: {err}"
-                );
+                assert!(matches!(err, Error::InvalidArgument(_)), "{stored:?} written as {written:?}: {err}");
             }
             assert_eq!(feature_metadata(&lake), metadata);
-            assert_eq!(
-                key_list(&scan(dir.path(), "index", &["ts", "sym"])).len(),
-                2
-            );
+            assert_eq!(key_list(&scan(dir.path(), "index", &["ts", "sym"])).len(), 2);
         }
     }
     let (dir, lake) = create();
     add(&lake, frame(&[(1, "a")], &[("f", 1.0)]), OverlapMode::Copy);
-    add_as(
-        &lake,
-        frame(&[(1, "a")], &[("f", 2.0)]),
-        SignalType::Target,
-        OverlapMode::Merge,
-    );
+    add_as(&lake, frame(&[(1, "a")], &[("f", 2.0)]), SignalType::Target, OverlapMode::Merge);
     assert_eq!(feature_metadata(&lake).last().unwrap().3, "target");
     check_invariant(dir.path());
 }
@@ -1684,20 +1171,13 @@ fn tables_holding_a_dense_and_a_keyed_version_are_padded() {
     for signal_type in ["as_of_feature", "sparse_feature"] {
         let (dir, lake) = create();
         let rows = [(10, "a"), (20, "a"), (30, "a")];
-        add(
-            &lake,
-            frame(&rows, &[("f", 1.0), ("g", 2.0)]),
-            OverlapMode::Copy,
-        );
+        add(&lake, frame(&rows, &[("f", 1.0), ("g", 2.0)]), OverlapMode::Copy);
         record_version(dir.path(), "f", 1, &addr_of(&lake, "f"), signal_type, "{}");
         add(&lake, frame(&[(15, "a")], &[("x", 1.0)]), OverlapMode::Copy);
         let all = [(10, "a"), (15, "a"), (20, "a"), (30, "a")];
         let g = |t: i64, _: &str| (t != 15).then_some(2.0 * t as f64);
         assert_eq!(read(&lake, "g"), expect(&all, g), "{signal_type}");
-        let f = values(
-            &collect(lake.read_versions(&[("f", 0)], &Dnf::default()).unwrap()),
-            "f",
-        );
+        let f = values(&collect(lake.read_versions(&[("f", 0)], &Dnf::default()).unwrap()), "f");
         assert_eq!(f, expect(&all, |t, _| (t != 15).then_some(t as f64)));
         check_invariant(dir.path());
     }
@@ -1714,25 +1194,11 @@ fn a_primary_sort_key_after_other_index_columns_aligns_tables() {
     let dir = TempDir::new().unwrap();
     let lake = create_delta(dir.path().to_str().unwrap(), schema, options()).unwrap();
     assert_eq!(lake.sort_keys(), ["ts", "sym"]);
-    add(
-        &lake,
-        frame(&keys(1..=1, &["a", "b"]), &[("f", 1.0)]),
-        OverlapMode::Copy,
-    );
-    add(
-        &lake,
-        frame(&keys(2..=2, &["a", "b"]), &[("g", 1.0)]),
-        OverlapMode::Copy,
-    );
+    add(&lake, frame(&keys(1..=1, &["a", "b"]), &[("f", 1.0)]), OverlapMode::Copy);
+    add(&lake, frame(&keys(2..=2, &["a", "b"]), &[("g", 1.0)]), OverlapMode::Copy);
     let all = keys(1..=2, &["a", "b"]);
-    assert_eq!(
-        read(&lake, "f"),
-        expect(&all, |t, _| (t == 1).then_some(1.0))
-    );
-    assert_eq!(
-        read(&lake, "g"),
-        expect(&all, |t, _| (t == 2).then_some(2.0))
-    );
+    assert_eq!(read(&lake, "f"), expect(&all, |t, _| (t == 1).then_some(1.0)));
+    assert_eq!(read(&lake, "g"), expect(&all, |t, _| (t == 2).then_some(2.0)));
     check_invariant(dir.path());
 }
 
@@ -1742,20 +1208,9 @@ fn a_primary_sort_key_after_other_index_columns_aligns_tables() {
 fn features_sharing_a_table_are_each_read_their_own_way() {
     let (dir, lake) = create();
     let rows = [(1, "a"), (2, "a"), (3, "a")];
-    add(
-        &lake,
-        frame(&rows, &[("f", 1.0), ("g", 2.0)]),
-        OverlapMode::Copy,
-    );
+    add(&lake, frame(&rows, &[("f", 1.0), ("g", 2.0)]), OverlapMode::Copy);
     let params = r#"{"allow_exact_matches": false}"#;
-    record_version(
-        dir.path(),
-        "f",
-        1,
-        &addr_of(&lake, "f"),
-        "as_of_feature",
-        params,
-    );
+    record_version(dir.path(), "f", 1, &addr_of(&lake, "f"), "as_of_feature", params);
     // Without exact matches, `f` at a key is the value at the key before it.
     let f = expect(&rows, |t, _| (t > 1).then_some((t - 1) as f64));
     let g = expect(&rows, |t, _| Some(2.0 * t as f64));

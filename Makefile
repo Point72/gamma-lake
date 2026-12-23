@@ -42,6 +42,7 @@ lint-py:  ## run python linter with ruff
 
 lint-rs:  ## run rust linter
 	make -C rust lint
+	git diff --exit-code -- rust/capi/include/gamma_lake.h
 
 lint-docs:  ## lint docs with mdformat and codespell
 	python -m mdformat --check README.md $(wildcard docs/src) docs/wiki/
@@ -102,12 +103,14 @@ coverage-py: old-engine  ## run python tests and collect test coverage
 .PHONY: test-rs tests-rs coverage-rs
 test-rs: fixtures  ## run rust tests
 	make -C rust test
+	make -C rust test-capi
 
 # alias
 tests-rs: test-rs
 
 coverage-rs: fixtures  ## run rust tests and collect test coverage
 	make -C rust coverage
+	make -C rust test-capi
 
 # The pure-Python engine of COMPAT_REF, extracted into OLD_SRC. CI checkouts are shallow, without tags.
 # COMPAT_REF predates polars 2, so OLD_SRC carries its own polars.
