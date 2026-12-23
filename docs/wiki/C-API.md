@@ -3,8 +3,8 @@
 The `gamma_lake_capi` crate in `rust/capi` builds `libgamma_lake_capi`, a C ABI over the Rust core. It opens, creates,
 reads and writes lakes like `NativeLake`, and exchanges data through the
 [Arrow C data](https://arrow.apache.org/docs/format/CDataInterface.html) and
-[stream](https://arrow.apache.org/docs/format/CStreamInterface.html) interfaces. The Python package does not use it or
-ship it.
+[stream](https://arrow.apache.org/docs/format/CStreamInterface.html) interfaces. Wheels ship it under `gammalake/lib`,
+with both headers under `gammalake/include/gamma_lake`.
 
 ## Building and linking
 
