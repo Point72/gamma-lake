@@ -180,7 +180,6 @@ skip = "*win32 *arm64"
 repair-wheel-command = "delvewheel repair --exclude gamma_lake_capi.dll -w {dest_dir} {wheel}"
 
 
-
 [tool.coverage.run]
 branch = true
 omit = [
@@ -205,7 +204,42 @@ abi3 = true
 module = "gammalake"
 path = "."
 target-dir = "project"
+
+# libgamma_lake_capi: the C ABI library, shipped under gammalake/lib with its header.
+[[tool.hatch.build.hooks.hatch-rs.artifacts]]
+name = "gamma_lake_capi"
+manifest = "rust/capi/Cargo.toml"
+# Every object store, as the direct route compiles in.
+features = ["s3", "azure", "gcs"]
+destination = "gammalake/lib/{shared_library}"
+expected-headers = ["rust/capi/include/gamma_lake.h"]
+header-symbol-prefix = "gamma_lake_"
+expected-abi-strings = ["GAMMA_LAKE_ABI_VERSION"]
+include-import-lib = true
+
+[[tool.hatch.build.hooks.hatch-rs.artifacts.outputs]]
+source = "rust/capi/include/gamma_lake.h"
+destination = "gammalake/include/gamma_lake/gamma_lake.h"
+install-scheme = "package"
+
+[[tool.hatch.build.hooks.hatch-rs.artifacts.outputs]]
+source = "rust/capi/include/gamma_lake.hpp"
+destination = "gammalake/include/gamma_lake/gamma_lake.hpp"
+install-scheme = "package"
+
+# The PyO3 extension, linked against the library by default (library-source = bundled).
+[[tool.hatch.build.hooks.hatch-rs.artifacts]]
+name = "gammalake"
+manifest = "Cargo.toml"
+destination = "gammalake/{python_extension_name}"
+links = ["gamma_lake_capi"]
 env = { PYO3_BUILD_EXTENSION_MODULE = "1" }
+
+[tool.hatch.build.hooks.hatch-rs.artifacts.library-source-features]
+bundled = ["capi"]
+external = ["capi"]
+static = ["direct"]
+direct = ["direct"]
 
 [tool.hatch.build.targets.sdist]
 packages = [
@@ -228,6 +262,9 @@ artifacts = [
     "gammalake/*.dll",
     "gammalake/*.dylib",
     "gammalake/*.so",
+    "gammalake/include/**/*.h",
+    "gammalake/include/**/*.hpp",
+    "gammalake/lib/*",
 ]
 packages = [
     "gammalake",
