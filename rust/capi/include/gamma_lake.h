@@ -125,7 +125,8 @@ struct ArrowArrayStream {
 #define GAMMA_LAKE_ERR_MISREGISTERED_TARGETS 8
 
 /**
- * A write or restore failed and the lake may hold part of it; see gamma_lake_add.
+ * A write or restore failed after committing part of it, and may have restored what it
+ * committed; see gamma_lake_add and gamma_lake_last_error_info.
  */
 #define GAMMA_LAKE_ERR_WRITE 9
 
@@ -576,14 +577,15 @@ int32_t gamma_lake_create_with_options(const char *base_path,
  * as-of and sparse tables are not. options may be NULL for the defaults (feature, COPY,
  * "missing_owner").
  *
- * Each write is recorded in the transaction log. A write that fails after committing some
- * of its tables restores each of them to the version it read and then fails as if it had
- * committed nothing, so any status other than GAMMA_LAKE_OK or GAMMA_LAKE_ERR_WRITE leaves
- * the lake unchanged. GAMMA_LAKE_ERR_WRITE means that restore was impossible, because
- * another writer committed to one of those tables since, or failed; the lake may hold part
- * of the write and gamma_lake_last_error names the tables committed. GAMMA_LAKE_ERR_CONFLICT
- * means another writer committed to a table after this write read it; the write can be run
- * again.
+ * Each write is recorded in the transaction log. A write that fails before committing
+ * anything returns the status of its error and leaves the lake unchanged. A write that fails
+ * after committing some of its tables restores each of them to the version it read and
+ * returns GAMMA_LAKE_ERR_WRITE; gamma_lake_last_error_info gives the error it failed with as
+ * the cause. If the restore succeeded, the lake is unchanged and n_committed is 0. If it was
+ * impossible, because another writer committed to one of those tables since, or failed, the
+ * lake may hold part of the write, and committed names the tables that may. A
+ * GAMMA_LAKE_ERR_CONFLICT status or cause means another writer committed to a table after
+ * this write read it; the write can be run again.
  */
 int32_t gamma_lake_add(const struct GammaLake *lake,
                        struct ArrowArrayStream *input,
