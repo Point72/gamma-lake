@@ -18,9 +18,8 @@ use gamma_lake::arrow::ffi_stream::{ArrowArrayStreamReader, FFI_ArrowArrayStream
 use gamma_lake::arrow::record_batch::{RecordBatch, RecordBatchReader};
 use gamma_lake::datafusion::catalog::TableProvider;
 use gamma_lake::{
-    AddOptions, Annotation, BatchStream, DeltaOptions, DeltaStore, Dnf, Error, Expression,
-    FeatureTable as CoreFeatureTable, Lake as CoreLake, LakeOptions, LockError, LockGuard, Op,
-    OverlapMode, SelectedFeature, SignalType, TableLock, Term,
+    AddOptions, Annotation, BatchStream, DeltaOptions, DeltaStore, Dnf, Error, Expression, FeatureTable as CoreFeatureTable, Lake as CoreLake,
+    LakeOptions, LockError, LockGuard, Op, OverlapMode, SelectedFeature, SignalType, TableLock, Term,
 };
 use pyo3::exceptions::{PyImportError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -72,18 +71,11 @@ fn to_py(error: Error) -> PyErr {
         Error::NotInitialized(_) => UninitializedDeltaLakeException::new_err(message),
         Error::MissingFeatures(_) => MissingFeaturesException::new_err(message),
         Error::MisregisteredTargets(_) => MissingOrMisregisteredSignalsException::new_err(message),
-        Error::Unsupported {
-            feature,
-            signal_type,
-        } => UnsupportedError::new_err((message, feature, signal_type)),
+        Error::Unsupported { feature, signal_type } => UnsupportedError::new_err((message, feature, signal_type)),
         Error::UnsupportedInput(_) => UnsupportedError::new_err(message),
         Error::Conflict { table } => ConflictError::new_err((message, table)),
         // Rolled back, so raise what the write failed with, as when it commits nothing.
-        Error::Write {
-            phase,
-            committed,
-            source,
-        } if committed.is_empty() => {
+        Error::Write { phase, committed, source } if committed.is_empty() => {
             let error = to_py(*source);
             Python::attach(|py| {
                 let note = format!("The write failed while {phase}.");
@@ -92,11 +84,7 @@ fn to_py(error: Error) -> PyErr {
             error
         }
         // Chains any lock exception as `__cause__`.
-        Error::Write {
-            phase,
-            committed,
-            source,
-        } => {
+        Error::Write { phase, committed, source } => {
             let error = PartialWriteError::new_err((message, phase, committed));
             Python::attach(|py| error.set_cause(py, lock_exception(&source)));
             error
@@ -113,8 +101,7 @@ struct ArrowSchema {
 }
 
 fn export_schema<'py>(py: Python<'py>, schema: &SchemaRef) -> PyResult<Bound<'py, PyCapsule>> {
-    let ffi = FFI_ArrowSchema::try_from(schema.as_ref())
-        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+    let ffi = FFI_ArrowSchema::try_from(schema.as_ref()).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
     PyCapsule::new_with_value(py, ffi, c"arrow_schema")
 }
 
@@ -150,9 +137,7 @@ impl ArrowStream {
     /// Schema of the batches, available without consuming the stream.
     #[getter]
     fn schema(&self) -> ArrowSchema {
-        ArrowSchema {
-            schema: self.schema.clone(),
-        }
+        ArrowSchema { schema: self.schema.clone() }
     }
 
     fn __arrow_c_schema__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyCapsule>> {
@@ -161,11 +146,7 @@ impl ArrowStream {
 
     /// Hands the stream to the consumer. `requested_schema` is ignored.
     #[pyo3(signature = (requested_schema=None))]
-    fn __arrow_c_stream__<'py>(
-        &self,
-        py: Python<'py>,
-        requested_schema: Option<Bound<'py, PyAny>>,
-    ) -> PyResult<Bound<'py, PyCapsule>> {
+    fn __arrow_c_stream__<'py>(&self, py: Python<'py>, requested_schema: Option<Bound<'py, PyAny>>) -> PyResult<Bound<'py, PyCapsule>> {
         let _ = requested_schema;
         let stream = self
             .stream
@@ -193,8 +174,7 @@ fn import_dnf(predicate: Option<&Bound<'_, PyAny>>) -> PyResult<Dnf> {
     for conjunction in predicate.try_iter()? {
         let mut terms = vec![];
         for term in conjunction?.try_iter()? {
-            let (column, op, values): (String, String, Option<Bound<'_, PyAny>>) =
-                term?.extract()?;
+            let (column, op, values): (String, String, Option<Bound<'_, PyAny>>) = term?.extract()?;
             let op = op.parse::<Op>().map_err(to_py)?;
             let values = match values {
                 Some(values) => import_array(&values)?,
@@ -218,21 +198,14 @@ fn import_array(values: &Bound<'_, PyAny>) -> PyResult<ArrayRef> {
     let (schema_capsule, array_capsule) = values
         .call_method0("__arrow_c_array__")?
         .extract::<(Bound<'_, PyCapsule>, Bound<'_, PyCapsule>)>()
-        .map_err(|_| {
-            PyTypeError::new_err("__arrow_c_array__ must return a (schema, array) capsule pair")
-        })?;
-    let schema_ptr: NonNull<FFI_ArrowSchema> = schema_capsule
-        .pointer_checked(Some(c"arrow_schema"))?
-        .cast();
-    let array_ptr: NonNull<FFI_ArrowArray> =
-        array_capsule.pointer_checked(Some(c"arrow_array"))?.cast();
+        .map_err(|_| PyTypeError::new_err("__arrow_c_array__ must return a (schema, array) capsule pair"))?;
+    let schema_ptr: NonNull<FFI_ArrowSchema> = schema_capsule.pointer_checked(Some(c"arrow_schema"))?.cast();
+    let array_ptr: NonNull<FFI_ArrowArray> = array_capsule.pointer_checked(Some(c"arrow_array"))?.cast();
     // SAFETY: the capsule names guarantee the pointee types. Both structs are moved out
     // and replaced by released ones, so the capsule destructors only free the allocations.
     unsafe {
         if schema_ptr.as_ref().release.is_none() || array_ptr.as_ref().is_released() {
-            return Err(PyValueError::new_err(
-                "__arrow_c_array__ returned a released schema or array",
-            ));
+            return Err(PyValueError::new_err("__arrow_c_array__ returned a released schema or array"));
         }
         let schema = std::ptr::replace(schema_ptr.as_ptr(), FFI_ArrowSchema::empty());
         let array = std::ptr::replace(array_ptr.as_ptr(), FFI_ArrowArray::empty());
@@ -249,18 +222,13 @@ fn import_stream(data: &Bound<'_, PyAny>) -> PyResult<ArrowArrayStreamReader> {
             data.get_type().name()?
         )));
     }
-    let capsule = data
-        .call_method0("__arrow_c_stream__")?
-        .cast_into::<PyCapsule>()?;
-    let ptr: NonNull<FFI_ArrowArrayStream> =
-        capsule.pointer_checked(Some(c"arrow_array_stream"))?.cast();
+    let capsule = data.call_method0("__arrow_c_stream__")?.cast_into::<PyCapsule>()?;
+    let ptr: NonNull<FFI_ArrowArrayStream> = capsule.pointer_checked(Some(c"arrow_array_stream"))?.cast();
     // SAFETY: the capsule name guarantees the pointee type. The stream is moved out and
     // replaced by a released one, so the capsule destructor only frees the allocation.
     unsafe {
         if ptr.as_ref().release.is_none() {
-            return Err(PyValueError::new_err(
-                "__arrow_c_stream__ returned a released stream",
-            ));
+            return Err(PyValueError::new_err("__arrow_c_stream__ returned a released stream"));
         }
         ArrowArrayStreamReader::from_raw(ptr.as_ptr()).map_err(|e| to_py(Error::Arrow(e)))
     }
@@ -274,15 +242,11 @@ fn import_schema(schema: &Bound<'_, PyAny>) -> PyResult<SchemaRef> {
             schema.get_type().name()?
         )));
     }
-    let capsule = schema
-        .call_method0("__arrow_c_schema__")?
-        .cast_into::<PyCapsule>()?;
+    let capsule = schema.call_method0("__arrow_c_schema__")?.cast_into::<PyCapsule>()?;
     let ptr: NonNull<FFI_ArrowSchema> = capsule.pointer_checked(Some(c"arrow_schema"))?.cast();
     // SAFETY: the capsule name guarantees the pointee type.
     if unsafe { ptr.as_ref() }.release.is_none() {
-        return Err(PyValueError::new_err(
-            "the Arrow schema capsule has already been consumed",
-        ));
+        return Err(PyValueError::new_err("the Arrow schema capsule has already been consumed"));
     }
     // SAFETY: the schema is live (checked above) and only borrowed.
     let schema = unsafe { Schema::try_from(ptr.as_ref()) }.map_err(|e| to_py(Error::Arrow(e)))?;
@@ -321,8 +285,7 @@ impl TableLock for PyLock {
 impl LockGuard for PyGuard {
     fn release(self: Box<Self>) -> Result<(), LockError> {
         Python::attach(|py| {
-            self.context
-                .call_method1(py, "__exit__", (py.None(), py.None(), py.None()))?;
+            self.context.call_method1(py, "__exit__", (py.None(), py.None(), py.None()))?;
             Ok(())
         })
         .map_err(|e: PyErr| Box::new(e) as LockError)
@@ -333,14 +296,12 @@ type SelectedRow = (String, String, String, Option<String>);
 
 fn selected(rows: Vec<SelectedRow>) -> Vec<SelectedFeature> {
     rows.into_iter()
-        .map(
-            |(name, table_addr, signal_type, feature_params)| SelectedFeature {
-                name,
-                table_addr,
-                signal_type,
-                feature_params,
-            },
-        )
+        .map(|(name, table_addr, signal_type, feature_params)| SelectedFeature {
+            name,
+            table_addr,
+            signal_type,
+            feature_params,
+        })
         .collect()
 }
 
@@ -415,8 +376,7 @@ impl Lake {
         let mut options = LakeOptions::default();
         options.primary_sort_key = primary_sort_key.unwrap_or(options.primary_sort_key);
         options.index_path = index_path.unwrap_or(options.index_path);
-        options.feature_metadata_path =
-            feature_metadata_path.unwrap_or(options.feature_metadata_path);
+        options.feature_metadata_path = feature_metadata_path.unwrap_or(options.feature_metadata_path);
         options.table_metadata_path = table_metadata_path.unwrap_or(options.table_metadata_path);
         options.batch_size = batch_size.unwrap_or(options.batch_size);
         options.validate = validate;
@@ -486,23 +446,17 @@ impl Lake {
         options.overlap_mode = match overlap_mode {
             "copy" => OverlapMode::Copy,
             "merge" => OverlapMode::Merge,
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "overlap_mode must be 'copy' or 'merge', got {other:?}"
-                )))
-            }
+            other => return Err(PyValueError::new_err(format!("overlap_mode must be 'copy' or 'merge', got {other:?}"))),
         };
         options.feature_params = feature_params;
         let reader = import_stream(&data)?;
-        py.detach(|| self.inner.add(reader.collect::<Result<_, _>>()?, &options))
-            .map_err(to_py)
+        py.detach(|| self.inner.add(reader.collect::<Result<_, _>>()?, &options)).map_err(to_py)
     }
 
     /// Adds the sort keys of `data` to the index without features.
     fn add_index_rows(&self, py: Python<'_>, data: Bound<'_, PyAny>) -> PyResult<()> {
         let reader = import_stream(&data)?;
-        py.detach(|| self.inner.add_index_rows(reader.collect::<Result<_, _>>()?))
-            .map_err(to_py)
+        py.detach(|| self.inner.add_index_rows(reader.collect::<Result<_, _>>()?)).map_err(to_py)
     }
 
     /// Where the lake's tables are: a local directory or URL.
@@ -530,21 +484,14 @@ impl Lake {
 
     /// The latest versions of `features` and `targets` as a DataFusion table.
     #[pyo3(signature = (features, targets = None))]
-    fn feature_table(
-        &self,
-        py: Python<'_>,
-        features: Vec<String>,
-        targets: Option<Vec<String>>,
-    ) -> PyResult<FeatureTable> {
+    fn feature_table(&self, py: Python<'_>, features: Vec<String>, targets: Option<Vec<String>>) -> PyResult<FeatureTable> {
         let targets = targets.unwrap_or_default();
         py.detach(|| {
             let features: Vec<&str> = features.iter().map(String::as_str).collect();
             let targets: Vec<&str> = targets.iter().map(String::as_str).collect();
             self.inner.feature_table(&features, &targets)
         })
-        .map(|table| FeatureTable {
-            inner: Arc::new(table),
-        })
+        .map(|table| FeatureTable { inner: Arc::new(table) })
         .map_err(to_py)
     }
 
@@ -570,12 +517,7 @@ impl Lake {
 
     /// The `(name, table_addr, signal_type, feature_params)` rows `read` reads, in output order.
     #[pyo3(signature = (features, targets = None))]
-    fn resolve(
-        &self,
-        py: Python<'_>,
-        features: Vec<String>,
-        targets: Option<Vec<String>>,
-    ) -> PyResult<Vec<SelectedRow>> {
+    fn resolve(&self, py: Python<'_>, features: Vec<String>, targets: Option<Vec<String>>) -> PyResult<Vec<SelectedRow>> {
         let targets = targets.unwrap_or_default();
         py.detach(|| {
             let features: Vec<&str> = features.iter().map(String::as_str).collect();
@@ -587,14 +529,9 @@ impl Lake {
     }
 
     /// The rows of each `(name, version)` pair, in order.
-    fn resolve_versions(
-        &self,
-        py: Python<'_>,
-        features: Vec<(String, i64)>,
-    ) -> PyResult<Vec<SelectedRow>> {
+    fn resolve_versions(&self, py: Python<'_>, features: Vec<(String, i64)>) -> PyResult<Vec<SelectedRow>> {
         py.detach(|| {
-            let features: Vec<(&str, i64)> =
-                features.iter().map(|(n, v)| (n.as_str(), *v)).collect();
+            let features: Vec<(&str, i64)> = features.iter().map(|(n, v)| (n.as_str(), *v)).collect();
             self.inner.resolve_versions(&features)
         })
         .map(selected_rows)
@@ -604,12 +541,7 @@ impl Lake {
     /// Reads the features that `(name, table_addr, signal_type, feature_params)` rows of
     /// the feature metadata describe.
     #[pyo3(signature = (features, predicate = None))]
-    fn read_selected(
-        &self,
-        py: Python<'_>,
-        features: Vec<SelectedRow>,
-        predicate: Option<Bound<'_, PyAny>>,
-    ) -> PyResult<ArrowStream> {
+    fn read_selected(&self, py: Python<'_>, features: Vec<SelectedRow>, predicate: Option<Bound<'_, PyAny>>) -> PyResult<ArrowStream> {
         let dnf = import_dnf(predicate.as_ref())?;
         let features = selected(features);
         py.detach(|| self.inner.read_selected(&features, &dnf))
@@ -617,11 +549,7 @@ impl Lake {
             .map_err(to_py)
     }
 
-    fn read_selected_schema(
-        &self,
-        py: Python<'_>,
-        features: Vec<SelectedRow>,
-    ) -> PyResult<ArrowSchema> {
+    fn read_selected_schema(&self, py: Python<'_>, features: Vec<SelectedRow>) -> PyResult<ArrowSchema> {
         let features = selected(features);
         py.detach(|| self.inner.read_selected_schema(&features))
             .map(|schema| ArrowSchema { schema })
@@ -631,33 +559,19 @@ impl Lake {
     #[pyo3(signature = (predicate = None))]
     fn index(&self, py: Python<'_>, predicate: Option<Bound<'_, PyAny>>) -> PyResult<ArrowStream> {
         let dnf = import_dnf(predicate.as_ref())?;
-        py.detach(|| self.inner.index(&dnf))
-            .map(ArrowStream::new)
-            .map_err(to_py)
+        py.detach(|| self.inner.index(&dnf)).map(ArrowStream::new).map_err(to_py)
     }
 
     #[pyo3(signature = (predicate = None))]
-    fn feature_metadata(
-        &self,
-        py: Python<'_>,
-        predicate: Option<Bound<'_, PyAny>>,
-    ) -> PyResult<ArrowStream> {
+    fn feature_metadata(&self, py: Python<'_>, predicate: Option<Bound<'_, PyAny>>) -> PyResult<ArrowStream> {
         let dnf = import_dnf(predicate.as_ref())?;
-        py.detach(|| self.inner.feature_metadata(&dnf))
-            .map(ArrowStream::new)
-            .map_err(to_py)
+        py.detach(|| self.inner.feature_metadata(&dnf)).map(ArrowStream::new).map_err(to_py)
     }
 
     #[pyo3(signature = (predicate = None))]
-    fn table_metadata(
-        &self,
-        py: Python<'_>,
-        predicate: Option<Bound<'_, PyAny>>,
-    ) -> PyResult<ArrowStream> {
+    fn table_metadata(&self, py: Python<'_>, predicate: Option<Bound<'_, PyAny>>) -> PyResult<ArrowStream> {
         let dnf = import_dnf(predicate.as_ref())?;
-        py.detach(|| self.inner.table_metadata(&dnf))
-            .map(ArrowStream::new)
-            .map_err(to_py)
+        py.detach(|| self.inner.table_metadata(&dnf)).map(ArrowStream::new).map_err(to_py)
     }
 
     fn feature_metadata_schema(&self, py: Python<'_>) -> PyResult<ArrowSchema> {
@@ -674,15 +588,9 @@ impl Lake {
 
     /// Rows of the transaction log; none when the lake has no log yet.
     #[pyo3(signature = (predicate = None))]
-    fn transaction_log(
-        &self,
-        py: Python<'_>,
-        predicate: Option<Bound<'_, PyAny>>,
-    ) -> PyResult<ArrowStream> {
+    fn transaction_log(&self, py: Python<'_>, predicate: Option<Bound<'_, PyAny>>) -> PyResult<ArrowStream> {
         let dnf = import_dnf(predicate.as_ref())?;
-        py.detach(|| self.inner.transaction_log(&dnf))
-            .map(ArrowStream::new)
-            .map_err(to_py)
+        py.detach(|| self.inner.transaction_log(&dnf)).map(ArrowStream::new).map_err(to_py)
     }
 
     fn transaction_log_schema(&self, py: Python<'_>) -> PyResult<ArrowSchema> {
@@ -693,50 +601,30 @@ impl Lake {
 
     /// The latest version of every feature, one metadata row each.
     fn latest_features(&self, py: Python<'_>) -> PyResult<ArrowStream> {
-        py.detach(|| self.inner.latest_features())
-            .map(ArrowStream::new)
-            .map_err(to_py)
+        py.detach(|| self.inner.latest_features()).map(ArrowStream::new).map_err(to_py)
     }
 
     /// Sets comments and tags; each row is `(feature_name, table_addr, comment, tags)` and
     /// `None` keeps the stored value or, for `table_addr`, selects the latest version.
     fn annotate(&self, py: Python<'_>, annotations: Vec<AnnotationRow>) -> PyResult<()> {
         let annotations: Vec<Annotation> = annotations.into_iter().map(annotation).collect();
-        py.detach(|| self.inner.annotate(&annotations))
-            .map_err(to_py)
+        py.detach(|| self.inner.annotate(&annotations)).map_err(to_py)
     }
 
     /// Registers runtime-computed features; each row is
     /// `(feature_name, expression, root_names)`.
-    fn add_expressions(
-        &self,
-        py: Python<'_>,
-        expressions: Vec<(String, String, Vec<String>)>,
-        owner: &str,
-    ) -> PyResult<()> {
+    fn add_expressions(&self, py: Python<'_>, expressions: Vec<(String, String, Vec<String>)>, owner: &str) -> PyResult<()> {
         let expressions: Vec<Expression> = expressions
             .into_iter()
-            .map(|(name, expression, roots)| Expression {
-                name,
-                expression,
-                roots,
-            })
+            .map(|(name, expression, roots)| Expression { name, expression, roots })
             .collect();
-        py.detach(|| self.inner.add_expressions(&expressions, owner))
-            .map_err(to_py)
+        py.detach(|| self.inner.add_expressions(&expressions, owner)).map_err(to_py)
     }
 
     /// The comment and tags of each `(feature_name, table_addr)`.
-    fn annotations(
-        &self,
-        py: Python<'_>,
-        features: Vec<(String, String)>,
-    ) -> PyResult<ArrowStream> {
+    fn annotations(&self, py: Python<'_>, features: Vec<(String, String)>) -> PyResult<ArrowStream> {
         py.detach(|| {
-            let pairs: Vec<(&str, &str)> = features
-                .iter()
-                .map(|(n, a)| (n.as_str(), a.as_str()))
-                .collect();
+            let pairs: Vec<(&str, &str)> = features.iter().map(|(n, a)| (n.as_str(), a.as_str())).collect();
             self.inner.annotations(&pairs)
         })
         .map(batch_stream)
@@ -792,28 +680,18 @@ struct FeatureTable {
 impl FeatureTable {
     #[getter]
     fn schema(&self) -> ArrowSchema {
-        ArrowSchema {
-            schema: self.inner.schema(),
-        }
+        ArrowSchema { schema: self.inner.schema() }
     }
 
     /// Names of the features the table reads.
     #[getter]
     fn features(&self) -> Vec<String> {
-        self.inner
-            .features()
-            .iter()
-            .map(|f| f.name.clone())
-            .collect()
+        self.inner.features().iter().map(|f| f.name.clone()).collect()
     }
 
     /// The table as a `datafusion_table_provider` capsule for `session`, a datafusion-python
     /// `SessionContext` of the same DataFusion major version.
-    fn __datafusion_table_provider__<'py>(
-        &self,
-        py: Python<'py>,
-        session: Bound<'py, PyAny>,
-    ) -> PyResult<Bound<'py, PyCapsule>> {
+    fn __datafusion_table_provider__<'py>(&self, py: Python<'py>, session: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyCapsule>> {
         let codec = session_codec(&session)?;
         // Queries move to the core's runtime when they execute, so no runtime is needed here.
         let provider = FFI_TableProvider::new_with_ffi_codec(self.inner.clone(), true, None, codec);
@@ -824,9 +702,7 @@ impl FeatureTable {
 /// The logical extension codec of a datafusion-python session.
 fn session_codec(session: &Bound<'_, PyAny>) -> PyResult<FFI_LogicalExtensionCodec> {
     const CODEC: &CStr = c"datafusion_logical_extension_codec";
-    let capsule = session
-        .call_method0("__datafusion_logical_extension_codec__")?
-        .cast_into::<PyCapsule>()?;
+    let capsule = session.call_method0("__datafusion_logical_extension_codec__")?.cast_into::<PyCapsule>()?;
     // SAFETY: the name is read while the capsule is alive.
     let name = capsule.name()?.map(|n| unsafe { n.as_cstr() });
     if name != Some(CODEC) {

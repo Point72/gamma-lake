@@ -49,32 +49,19 @@ impl Lake {
         let n = expressions.len();
         let strings = |values: Vec<&str>| -> ArrayRef { Arc::new(StringArray::from(values)) };
         let columns: HashMap<&str, ArrayRef> = HashMap::from([
-            (
-                "feature_name",
-                strings(expressions.iter().map(|e| e.name.as_str()).collect()),
-            ),
-            (
-                "version",
-                Arc::new(Int64Array::from(vec![0; n])) as ArrayRef,
-            ),
+            ("feature_name", strings(expressions.iter().map(|e| e.name.as_str()).collect())),
+            ("version", Arc::new(Int64Array::from(vec![0; n])) as ArrayRef),
             ("table_addr", strings(vec!["n/a"; n])),
             ("owner", strings(vec![owner; n])),
             ("signal_type", strings(vec![RUNTIME_COMPUTED; n])),
-            (
-                "feature_params",
-                strings(expressions.iter().map(|e| e.expression.as_str()).collect()),
-            ),
+            ("feature_params", strings(expressions.iter().map(|e| e.expression.as_str()).collect())),
         ]);
         table.append(assemble(&schema, columns, n, path)?).await
     }
 }
 
 /// Checks `expressions` against the `registered` feature names before anything is written.
-fn check(
-    expressions: &[Expression],
-    registered: &HashSet<String>,
-    sort_keys: &[String],
-) -> Result<()> {
+fn check(expressions: &[Expression], registered: &HashSet<String>, sort_keys: &[String]) -> Result<()> {
     let invalid = |message: String| Err(Error::InvalidArgument(message));
     let mut names = HashSet::new();
     for e in expressions {
@@ -88,10 +75,7 @@ fn check(
             return invalid(format!("feature {:?} is a sort key of the lake", e.name));
         }
         if registered.contains(&e.name) {
-            return invalid(format!(
-                "feature {:?} is already registered and cannot be re-registered",
-                e.name
-            ));
+            return invalid(format!("feature {:?} is already registered and cannot be re-registered", e.name));
         }
         if e.roots.contains(&e.name) {
             return invalid(format!("feature {:?} reads itself", e.name));
@@ -110,9 +94,7 @@ fn check(
         ));
     }
     if let Some(name) = cycle(expressions) {
-        return invalid(format!(
-            "feature {name:?} depends on itself through other features"
-        ));
+        return invalid(format!("feature {name:?} depends on itself through other features"));
     }
     Ok(())
 }
@@ -126,18 +108,11 @@ fn cycle(expressions: &[Expression]) -> Option<&str> {
         .iter()
         .map(|e| {
             let roots = e.roots.iter().map(String::as_str);
-            (
-                e.name.as_str(),
-                roots.filter(|r| names.contains(r)).collect(),
-            )
+            (e.name.as_str(), roots.filter(|r| names.contains(r)).collect())
         })
         .collect();
     loop {
-        let ready: Vec<&str> = pending
-            .iter()
-            .filter(|(_, roots)| roots.is_empty())
-            .map(|(name, _)| *name)
-            .collect();
+        let ready: Vec<&str> = pending.iter().filter(|(_, roots)| roots.is_empty()).map(|(name, _)| *name).collect();
         if ready.is_empty() {
             break;
         }
@@ -148,10 +123,7 @@ fn cycle(expressions: &[Expression]) -> Option<&str> {
             }
         }
     }
-    expressions
-        .iter()
-        .map(|e| e.name.as_str())
-        .find(|n| pending.contains_key(n))
+    expressions.iter().map(|e| e.name.as_str()).find(|n| pending.contains_key(n))
 }
 
 #[cfg(test)]
@@ -195,12 +167,7 @@ mod tests {
         assert!(message(&cyclic).contains("depends on itself"));
         for _ in 0..20 {
             // Independent names next to a cycle, in every hash order.
-            let mixed = [
-                expr("x", &[]),
-                expr("y", &[]),
-                expr("c", &["x", "d"]),
-                expr("d", &["c"]),
-            ];
+            let mixed = [expr("x", &[]), expr("y", &[]), expr("c", &["x", "d"]), expr("d", &["c"])];
             assert!(message(&mixed).contains("depends on itself"));
         }
     }

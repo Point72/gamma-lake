@@ -18,10 +18,7 @@ use std::hash::BuildHasher;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use arrow::array::{
-    new_null_array, Array, ArrayRef, AsArray, Int64Array, RecordBatch, StringArray,
-    TimestampMicrosecondArray, UInt32Array,
-};
+use arrow::array::{new_null_array, Array, ArrayRef, AsArray, Int64Array, RecordBatch, StringArray, TimestampMicrosecondArray, UInt32Array};
 use arrow::compute::{cast, concat, concat_batches, take, take_record_batch};
 use arrow::datatypes::{DataType, Field, Int64Type, Schema, SchemaRef, TimeUnit};
 use arrow::row::{RowConverter, Rows, SortField};
@@ -146,10 +143,7 @@ pub(crate) fn coverage_values(tm: &RecordBatch) -> Result<BTreeMap<String, Array
         let (Some(addr), true) = (addr, stamps.is_valid(r)) else {
             continue;
         };
-        if newest
-            .get(addr)
-            .is_none_or(|&o| stamps.value(o) < stamps.value(r))
-        {
+        if newest.get(addr).is_none_or(|&o| stamps.value(o) < stamps.value(r)) {
             newest.insert(addr.clone(), r);
         }
     }
@@ -169,8 +163,7 @@ pub(crate) fn new_table_addr(prefix: &str) -> String {
 fn storage_type(data_type: &DataType) -> Option<DataType> {
     use DataType::*;
     Some(match data_type {
-        Boolean | Int8 | Int16 | Int32 | Int64 | Float32 | Float64 | Date32 | Utf8 | Binary
-        | Decimal128(..) => data_type.clone(),
+        Boolean | Int8 | Int16 | Int32 | Int64 | Float32 | Float64 | Date32 | Utf8 | Binary | Decimal128(..) => data_type.clone(),
         // Stored as the signed type of the same width; values that do not fit are rejected.
         UInt8 => Int8,
         UInt16 => Int16,
@@ -182,9 +175,9 @@ fn storage_type(data_type: &DataType) -> Option<DataType> {
         Timestamp(_, None) => Timestamp(TimeUnit::Microsecond, None),
         // Delta stores zoned timestamps in UTC; the instants are unchanged.
         Timestamp(_, Some(_)) => Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
-        List(f) | LargeList(f) | ListView(f) | LargeListView(f) | FixedSizeList(f, _) => List(
-            Arc::new(Field::new(f.name(), storage_type(f.data_type())?, true)),
-        ),
+        List(f) | LargeList(f) | ListView(f) | LargeListView(f) | FixedSizeList(f, _) => {
+            List(Arc::new(Field::new(f.name(), storage_type(f.data_type())?, true)))
+        }
         Struct(fields) => Struct(
             fields
                 .iter()
@@ -207,9 +200,7 @@ fn index_storage_schema(schema: &Schema) -> Result<SchemaRef> {
             )));
         }
         match storage_type(field.data_type()) {
-            Some(stored) if !stored.is_nested() => {
-                Ok(field.as_ref().clone().with_data_type(stored))
-            }
+            Some(stored) if !stored.is_nested() => Ok(field.as_ref().clone().with_data_type(stored)),
             _ => Err(unsupported(format!(
                 "index column {:?} has type {}, which the Rust core cannot store",
                 field.name(),
@@ -238,11 +229,7 @@ fn promote(stored: &DataType, incoming: &DataType) -> Option<DataType> {
     let small = |t: &DataType| matches!(t, Int8 | Int16 | Float32);
     Some(match (stored, incoming) {
         _ if stored == incoming => stored.clone(),
-        (List(a), List(b)) => List(Arc::new(Field::new(
-            a.name(),
-            promote(a.data_type(), b.data_type())?,
-            true,
-        ))),
+        (List(a), List(b)) => List(Arc::new(Field::new(a.name(), promote(a.data_type(), b.data_type())?, true))),
         (Struct(a), Struct(b)) if a.len() == b.len() => Struct(
             a.iter()
                 .zip(b.iter())
@@ -284,12 +271,7 @@ fn nullable(schema: &Schema) -> SchemaRef {
 
 /// `n` rows as an exclusive bound of `take` indices, which are `u32`.
 fn row_count(n: usize) -> Result<u32> {
-    u32::try_from(n).map_err(|_| {
-        Error::InvalidArgument(format!(
-            "cannot write {n} rows at once, more than {}",
-            u32::MAX
-        ))
-    })
+    u32::try_from(n).map_err(|_| Error::InvalidArgument(format!("cannot write {n} rows at once, more than {}", u32::MAX)))
 }
 
 /// How many parts to split work on `rows` rows into, each done on its own thread: up to
@@ -314,19 +296,13 @@ fn on_threads<I: Send, T: Send>(inputs: Vec<I>, f: impl Fn(I) -> T + Sync) -> Ve
         let (f, take) = (&f, &take);
         let handles: Vec<_> = slots
             .iter()
-            .map(|slot| {
-                std::thread::Builder::new()
-                    .spawn_scoped(scope, move || f(take(slot)))
-                    .ok()
-            })
+            .map(|slot| std::thread::Builder::new().spawn_scoped(scope, move || f(take(slot))).ok())
             .collect();
         handles
             .into_iter()
             .zip(&slots)
             .map(|(handle, slot)| match handle {
-                Some(h) => h
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                Some(h) => h.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
                 None => f(take(slot)),
             })
             .collect()
@@ -335,12 +311,7 @@ fn on_threads<I: Send, T: Send>(inputs: Vec<I>, f: impl Fn(I) -> T + Sync) -> Ve
 
 /// The rows of `keys` that satisfy `keep`, split by the hash of their key into `groups` groups
 /// (a power of two), so that equal keys share a group. Each group is ascending.
-fn group_by_hash(
-    keys: &Rows,
-    groups: usize,
-    state: &RandomState,
-    keep: impl Fn(usize) -> bool,
-) -> Vec<Vec<u32>> {
+fn group_by_hash(keys: &Rows, groups: usize, state: &RandomState, keep: impl Fn(usize) -> bool) -> Vec<Vec<u32>> {
     let rows = (0..keys.num_rows()).filter(|&r| keep(r));
     if groups == 1 {
         return vec![rows.map(|r| r as u32).collect()];
@@ -391,9 +362,7 @@ fn matching_keys(index: &Rows, input: &Rows, groups: usize) -> Option<(Vec<bool>
                 return None;
             }
         }
-        let pairs = input_rows
-            .into_iter()
-            .filter_map(|i| Some((*keys.get(input.row(i as usize).data())?, i)));
+        let pairs = input_rows.into_iter().filter_map(|i| Some((*keys.get(input.row(i as usize).data())?, i)));
         Some(pairs.collect::<Vec<_>>())
     });
     let matches = matches.into_iter().collect::<Option<Vec<_>>>()?;
@@ -416,15 +385,11 @@ fn sorted_order(rows: &Rows, ranges: usize) -> Vec<u32> {
     let step = (n / (ranges * 64)).max(1);
     let mut sample: Vec<u32> = (0..n as u32).step_by(step).collect();
     sample.sort_by_key(row);
-    let bounds: Vec<_> = (1..ranges)
-        .map(|k| row(&sample[k * sample.len() / ranges]))
-        .collect();
+    let bounds: Vec<_> = (1..ranges).map(|k| row(&sample[k * sample.len() / ranges])).collect();
     // Each thread splits a chunk of the rows by range, so that a range gets its rows in
     // input order.
     let chunk = n.div_ceil(ranges);
-    let chunks = (0..n)
-        .step_by(chunk)
-        .map(|start| start..n.min(start + chunk));
+    let chunks = (0..n).step_by(chunk).map(|start| start..n.min(start + chunk));
     let by_chunk = on_threads(chunks.collect(), |chunk| {
         let mut split = vec![vec![]; ranges];
         for r in chunk.map(|r| r as u32) {
@@ -432,9 +397,7 @@ fn sorted_order(rows: &Rows, ranges: usize) -> Vec<u32> {
         }
         split
     });
-    let split = (0..ranges)
-        .map(|k| by_chunk.iter().flat_map(|s| &s[k]).copied().collect())
-        .collect();
+    let split = (0..ranges).map(|k| by_chunk.iter().flat_map(|s| &s[k]).copied().collect()).collect();
     let sorted = on_threads(split, |mut range: Vec<u32>| {
         range.sort_by_key(row);
         range
@@ -453,12 +416,7 @@ fn sort_by_keys(batch: RecordBatch, keys: &[String]) -> Result<RecordBatch> {
                 .ok_or_else(|| Error::InvalidArgument(format!("missing sort key {k:?}")))
         })
         .collect::<Result<Vec<_>>>()?;
-    let converter = RowConverter::new(
-        columns
-            .iter()
-            .map(|c| SortField::new(c.data_type().clone()))
-            .collect(),
-    )?;
+    let converter = RowConverter::new(columns.iter().map(|c| SortField::new(c.data_type().clone())).collect())?;
     let rows = converter.convert_columns(&columns)?;
     if (1..rows.num_rows()).all(|i| rows.row(i - 1) <= rows.row(i)) {
         return Ok(batch);
@@ -481,12 +439,7 @@ pub(crate) fn cast_into(values: &ArrayRef, field: &Field, table: &str) -> Result
 }
 
 /// Builds a batch of `schema` from named columns of `len` rows; other columns are null.
-pub(crate) fn assemble(
-    schema: &SchemaRef,
-    mut columns: HashMap<&str, ArrayRef>,
-    len: usize,
-    table: &str,
-) -> Result<RecordBatch> {
+pub(crate) fn assemble(schema: &SchemaRef, mut columns: HashMap<&str, ArrayRef>, len: usize, table: &str) -> Result<RecordBatch> {
     let arrays = schema
         .fields()
         .iter()
@@ -495,8 +448,7 @@ pub(crate) fn assemble(
             None => Ok(new_null_array(field.data_type(), len)),
         })
         .collect::<Result<Vec<_>>>()?;
-    RecordBatch::try_new(schema.clone(), arrays)
-        .map_err(|e| unsupported(format!("cannot write to {table}: {e}")))
+    RecordBatch::try_new(schema.clone(), arrays).map_err(|e| unsupported(format!("cannot write to {table}: {e}")))
 }
 
 /// One planned commit.
@@ -521,9 +473,7 @@ pub(crate) enum Action {
 impl Action {
     fn addr(&self) -> &str {
         match self {
-            Action::Append { addr, .. }
-            | Action::Create { addr, .. }
-            | Action::Merge { addr, .. } => addr,
+            Action::Append { addr, .. } | Action::Create { addr, .. } | Action::Merge { addr, .. } => addr,
         }
     }
 }
@@ -581,10 +531,7 @@ impl Commits {
     }
 
     pub(crate) fn tables(&self) -> Vec<Commit> {
-        self.tables
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.tables.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 }
 
@@ -628,14 +575,7 @@ struct Planner<'a> {
 impl Planner<'_> {
     /// Rows of `schema` from the input rows `input` (with the values of `features`) and the
     /// index rows `index` (keys only); every other column is null. Sorted by the keys.
-    fn frame(
-        &self,
-        schema: &SchemaRef,
-        features: &[String],
-        input: &[u32],
-        index: &[u32],
-        table: &str,
-    ) -> Result<RecordBatch> {
+    fn frame(&self, schema: &SchemaRef, features: &[String], input: &[u32], index: &[u32], table: &str) -> Result<RecordBatch> {
         let input_rows = UInt32Array::from(input.to_vec());
         let index_rows = UInt32Array::from(index.to_vec());
         let len = input.len() + index.len();
@@ -678,52 +618,25 @@ impl Planner<'_> {
 
     /// `rows` whose primary key satisfies `keep`.
     fn select(rows: &[u32], pk: &Rows, keep: impl Fn(&[u8]) -> bool) -> Vec<u32> {
-        rows.iter()
-            .copied()
-            .filter(|&r| keep(pk.row(r as usize).as_ref()))
-            .collect()
+        rows.iter().copied().filter(|&r| keep(pk.row(r as usize).as_ref())).collect()
     }
 
     /// Rows of `table`, table `addr`, outside the primary key range `[min, max]`, in `schema`.
-    async fn outside(
-        &self,
-        table: &dyn StoredTable,
-        addr: &str,
-        schema: &SchemaRef,
-    ) -> Result<RecordBatch> {
+    async fn outside(&self, table: &dyn StoredTable, addr: &str, schema: &SchemaRef) -> Result<RecordBatch> {
         let term = |op, bound: &Bound| Term {
             column: self.lake.options.primary_sort_key.clone(),
             op,
             values: bound.value.clone(),
         };
-        let dnf = Dnf(vec![
-            vec![term(Op::Lt, &self.input.min)],
-            vec![term(Op::Gt, &self.input.max)],
-        ]);
-        let columns = schema
-            .fields()
-            .iter()
-            .map(|field| field.name().clone())
-            .collect::<Vec<_>>();
-        let scan = checked_scan(
-            table,
-            Some(&columns),
-            &dnf,
-            self.lake.options.batch_size,
-            &[],
-        )
-        .await?;
+        let dnf = Dnf(vec![vec![term(Op::Lt, &self.input.min)], vec![term(Op::Gt, &self.input.max)]]);
+        let columns = schema.fields().iter().map(|field| field.name().clone()).collect::<Vec<_>>();
+        let scan = checked_scan(table, Some(&columns), &dnf, self.lake.options.batch_size, &[]).await?;
         let source = scan.schema.clone();
         let batch = concat_batches(&source, &scan.stream.try_collect::<Vec<_>>().await?)?;
         let columns = schema
             .fields()
             .iter()
-            .map(|f| {
-                (
-                    f.name().as_str(),
-                    batch.column_by_name(f.name()).unwrap().clone(),
-                )
-            })
+            .map(|f| (f.name().as_str(), batch.column_by_name(f.name()).unwrap().clone()))
             .collect();
         assemble(schema, columns, batch.num_rows(), addr)
     }
@@ -739,9 +652,7 @@ const MAX_BACKOFF: Duration = Duration::from_secs(1);
 /// The random wait after attempt number `attempt` at a write conflicted, so that writers
 /// that conflicted do not run again in step.
 pub(crate) fn backoff(attempt: u32) -> Duration {
-    let longest = BACKOFF
-        .saturating_mul(2u32.saturating_pow(attempt - 1))
-        .min(MAX_BACKOFF);
+    let longest = BACKOFF.saturating_mul(2u32.saturating_pow(attempt - 1)).min(MAX_BACKOFF);
     // 53 random bits, as a fraction in [0, 1).
     let random = std::hash::RandomState::new().hash_one(attempt) >> 11;
     longest.mul_f64(random as f64 / (1u64 << 53) as f64)
@@ -752,11 +663,7 @@ impl Lake {
     /// are missing, and opens it.
     ///
     /// `index_schema` holds the sort keys; it must contain `options.primary_sort_key`.
-    pub fn create_with_store(
-        store: Arc<dyn TableStore>,
-        index_schema: SchemaRef,
-        options: LakeOptions,
-    ) -> Result<Lake> {
+    pub fn create_with_store(store: Arc<dyn TableStore>, index_schema: SchemaRef, options: LakeOptions) -> Result<Lake> {
         let store = crate::lake::locking(store, &options);
         let index_schema = index_storage_schema(&index_schema)?;
         let pk = index_schema
@@ -765,24 +672,13 @@ impl Lake {
                 Error::InvalidArgument(format!(
                     "primary sort key {:?} is not an index column {:?}",
                     options.primary_sort_key,
-                    index_schema
-                        .fields()
-                        .iter()
-                        .map(|f| f.name())
-                        .collect::<Vec<_>>()
+                    index_schema.fields().iter().map(|f| f.name()).collect::<Vec<_>>()
                 ))
             })?
             .clone();
         let mut names = HashSet::new();
-        if let Some(f) = index_schema
-            .fields()
-            .iter()
-            .find(|f| !names.insert(f.name()))
-        {
-            return Err(Error::InvalidArgument(format!(
-                "index column {:?} appears twice",
-                f.name()
-            )));
+        if let Some(f) = index_schema.fields().iter().find(|f| !names.insert(f.name())) {
+            return Err(Error::InvalidArgument(format!("index column {:?} appears twice", f.name())));
         }
         let lock = write_lock(store.location())?;
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -806,17 +702,10 @@ impl Lake {
                 Arc::new(Schema::new(vec![
                     string("table_addr"),
                     Field::new("last_updated", pk.data_type().clone(), true),
-                    Field::new(
-                        "update_timestamp",
-                        DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
-                        true,
-                    ),
+                    Field::new("update_timestamp", DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())), true),
                 ])),
             ),
-            (
-                options.transaction_log_path.as_str(),
-                crate::transaction::schema(),
-            ),
+            (options.transaction_log_path.as_str(), crate::transaction::schema()),
         ];
         block_on(async {
             for (name, schema) in tables {
@@ -873,13 +762,8 @@ impl Lake {
     /// example as a new version. The conflict is returned once every attempt has conflicted.
     pub fn add(&self, input: Vec<RecordBatch>, options: &AddOptions) -> Result<()> {
         if let Some(params) = &options.feature_params {
-            if !matches!(
-                serde_json::from_str(params),
-                Ok(serde_json::Value::Object(_))
-            ) {
-                return Err(Error::InvalidArgument(
-                    "feature_params must be a JSON object".into(),
-                ));
+            if !matches!(serde_json::from_str(params), Ok(serde_json::Value::Object(_))) {
+                return Err(Error::InvalidArgument("feature_params must be a JSON object".into()));
             }
         }
         if let Some(first) = input.first() {
@@ -892,9 +776,7 @@ impl Lake {
                         a.feature_name
                     )));
                 }
-                if self.sort_keys.contains(&a.feature_name)
-                    || schema.field_with_name(&a.feature_name).is_err()
-                {
+                if self.sort_keys.contains(&a.feature_name) || schema.field_with_name(&a.feature_name).is_err() {
                     return Err(Error::InvalidArgument(format!(
                         "annotated feature {:?} is not a feature column of the input",
                         a.feature_name
@@ -917,9 +799,7 @@ impl Lake {
                     .iter()
                     .map(|k| batch.schema().index_of(k))
                     .collect::<std::result::Result<Vec<_>, _>>()
-                    .map_err(|_| {
-                        Error::InvalidArgument(format!("input must hold the sort keys {keys:?}"))
-                    })?;
+                    .map_err(|_| Error::InvalidArgument(format!("input must hold the sort keys {keys:?}")))?;
                 Ok(batch.project(&indices)?)
             })
             .collect::<Result<Vec<_>>>()?;
@@ -936,13 +816,11 @@ impl Lake {
                 let body = async {
                     let committed = commit(self, actions, Some(index), metadata, &commits).await?;
                     if !options.annotations.is_empty() {
-                        self.annotate_locked(&options.annotations, committed.clone(), &commits)
-                            .await?
+                        self.annotate_locked(&options.annotations, committed.clone(), &commits).await?
                     }
                     Ok(committed)
                 };
-                self.transaction(&options.owner, options.signal_type.as_str(), &commits, body)
-                    .await
+                self.transaction(&options.owner, options.signal_type.as_str(), &commits, body).await
             })?
         })
     }
@@ -971,23 +849,14 @@ impl Lake {
     }
 
     /// Table `name` and its rows that satisfy `dnf`, read through the handle later commits use.
-    pub(crate) async fn read_table(
-        &self,
-        name: &str,
-        dnf: &Dnf,
-    ) -> Result<(Box<dyn StoredTable>, RecordBatch)> {
+    pub(crate) async fn read_table(&self, name: &str, dnf: &Dnf) -> Result<(Box<dyn StoredTable>, RecordBatch)> {
         let table = self.table(name).await?;
         let scan = checked_scan(table.as_ref(), None, dnf, self.options.batch_size, &[]).await?;
         let batch = concat_batches(&scan.schema, &scan.stream.try_collect::<Vec<_>>().await?)?;
         Ok((table, batch))
     }
 
-    fn prepare(
-        &self,
-        input: Vec<RecordBatch>,
-        key_converter: &RowConverter,
-        pk_converter: &RowConverter,
-    ) -> Result<Input> {
+    fn prepare(&self, input: Vec<RecordBatch>, key_converter: &RowConverter, pk_converter: &RowConverter) -> Result<Input> {
         let Some(first) = input.first() else {
             return Err(Error::InvalidArgument("the input has no rows".into()));
         };
@@ -995,10 +864,7 @@ impl Lake {
         let batch = concat_batches(&schema, &input)?;
         let mut seen = HashSet::new();
         if let Some(f) = schema.fields().iter().find(|f| !seen.insert(f.name())) {
-            return Err(Error::InvalidArgument(format!(
-                "input column {:?} appears twice",
-                f.name()
-            )));
+            return Err(Error::InvalidArgument(format!("input column {:?} appears twice", f.name())));
         }
         let mut columns = vec![];
         let mut fields = vec![];
@@ -1011,10 +877,7 @@ impl Lake {
                 ))
             })?;
             if is_float(key.data_type()) || is_float(values.data_type()) {
-                return Err(unsupported(format!(
-                    "floating-point sort key {:?} is not supported",
-                    key.name()
-                )));
+                return Err(unsupported(format!("floating-point sort key {:?} is not supported", key.name())));
             }
             columns.push(cast_into(values, key, "the index")?);
             fields.push(Field::new(key.name(), key.data_type().clone(), true));
@@ -1036,9 +899,7 @@ impl Lake {
         let kept = first_of_each_key(&keys, parts(batch.num_rows()), valid);
         let rows: Vec<u32> = (0..n).filter(|&r| kept[r as usize]).collect();
         if rows.is_empty() {
-            return Err(Error::InvalidArgument(
-                "the input has no rows with non-null sort keys".into(),
-            ));
+            return Err(Error::InvalidArgument("the input has no rows with non-null sort keys".into()));
         }
         let (batch, keys) = if rows.len() == batch.num_rows() {
             (batch, keys)
@@ -1066,21 +927,11 @@ impl Lake {
         })
     }
 
-    async fn plan(
-        &self,
-        input: Vec<RecordBatch>,
-        options: &AddOptions,
-    ) -> Result<(Vec<Action>, Action, Vec<Action>)> {
+    async fn plan(&self, input: Vec<RecordBatch>, options: &AddOptions) -> Result<(Vec<Action>, Action, Vec<Action>)> {
         let pk_name = &self.options.primary_sort_key;
         let pk_type = self.index_schema.field_with_name(pk_name)?.data_type();
         let pk_converter = RowConverter::new(vec![SortField::new(pk_type.clone())])?;
-        let key_converter = RowConverter::new(
-            self.index_schema
-                .fields()
-                .iter()
-                .map(|f| SortField::new(f.data_type().clone()))
-                .collect(),
-        )?;
+        let key_converter = RowConverter::new(self.index_schema.fields().iter().map(|f| SortField::new(f.data_type().clone())).collect())?;
         let input = self.prepare(input, &key_converter, &pk_converter)?;
         // Index rows up to the input maximum, and how they relate to the input keys.
         let dnf = Dnf(vec![vec![Term {
@@ -1100,27 +951,16 @@ impl Lake {
         let index_rows = row_count(index_keys.num_rows())?;
         let groups = parts(index_keys.num_rows().max(input.keys.num_rows()));
         let Some((in_input, in_index)) = matching_keys(&index_keys, &input.keys, groups) else {
-            return Err(integrity(
-                &self.options.index_path,
-                "the index holds duplicate keys",
-            ));
+            return Err(integrity(&self.options.index_path, "the index holds duplicate keys"));
         };
-        let new: Vec<u32> = (0..row_count(input.keys.num_rows())?)
-            .filter(|&r| !in_index[r as usize])
-            .collect();
+        let new: Vec<u32> = (0..row_count(input.keys.num_rows())?).filter(|&r| !in_index[r as usize]).collect();
         if let (false, Some(&r)) = (options.allow_new_index_values, new.first()) {
             let key = self
                 .index_schema
                 .fields()
                 .iter()
                 .zip(input.batch.columns())
-                .map(|(f, c)| {
-                    Ok(format!(
-                        "{}={}",
-                        f.name(),
-                        array_value_to_string(c, r as usize)?
-                    ))
-                })
+                .map(|(f, c)| Ok(format!("{}={}", f.name(), array_value_to_string(c, r as usize)?)))
                 .collect::<Result<Vec<_>>>()?;
             return Err(Error::InvalidArgument(format!(
                 "{} input keys are not in the index, such as ({}), and new index values are not allowed",
@@ -1194,17 +1034,14 @@ impl Planner<'_> {
         }
 
         let signal_type = options.signal_type;
-        let pk_type = lake
-            .index_schema
-            .field_with_name(&lake.options.primary_sort_key)?
-            .data_type();
+        let pk_type = lake.index_schema.field_with_name(&lake.options.primary_sort_key)?.data_type();
         if signal_type == SignalType::AsOf {
             // Reject parameters that every later read of these features would fail on.
             for name in &self.input.features {
-                let params = options.feature_params.as_deref().or_else(|| {
-                    best.get(name)
-                        .and_then(|&i| rows[i].feature_params.as_deref())
-                });
+                let params = options
+                    .feature_params
+                    .as_deref()
+                    .or_else(|| best.get(name).and_then(|&i| rows[i].feature_params.as_deref()));
                 AsOfParams::parse(params.unwrap_or("{}"))?.check(pk_type)?;
             }
         }
@@ -1212,9 +1049,7 @@ impl Planner<'_> {
         let mut coverage: BTreeMap<String, Bound> = BTreeMap::new();
         for (addr, last) in coverage_values(&tm)? {
             let value = lossless_cast(&last, pk_type).map_err(|why| integrity(&addr, why))?;
-            let row = self
-                .pk_converter
-                .convert_columns(std::slice::from_ref(&value))?;
+            let row = self.pk_converter.convert_columns(std::slice::from_ref(&value))?;
             let row = row.row(0).as_ref().to_vec();
             coverage.insert(addr, Bound { value, row });
         }
@@ -1247,11 +1082,7 @@ impl Planner<'_> {
         let keys = &lake.sort_keys;
         let index_schema = index_table.schema();
         let opens: Vec<_> = groups.keys().flatten().map(|a| lake.table(a)).collect();
-        let mut opened = futures::stream::iter(opens)
-            .buffered(16)
-            .try_collect::<Vec<_>>()
-            .await?
-            .into_iter();
+        let mut opened = futures::stream::iter(opens).buffered(16).try_collect::<Vec<_>>().await?.into_iter();
         for (addr, features) in &groups {
             let Some(addr) = addr else {
                 let addr = new_table_addr(&lake.options.table_name_prefix);
@@ -1262,10 +1093,7 @@ impl Planner<'_> {
                     _ => &self.index.missing[..],
                 };
                 let batch = self.frame(&schema, features, &input_rows, missing, &addr)?;
-                actions.push(Action::Create {
-                    addr: addr.clone(),
-                    batch,
-                });
+                actions.push(Action::Create { addr: addr.clone(), batch });
                 tm_rows.push((addr.clone(), max.clone()));
                 for f in features {
                     fm_rows.push((None, f.clone(), 0, addr.clone()));
@@ -1273,16 +1101,10 @@ impl Planner<'_> {
                 continue;
             };
             let table = opened.next().expect("a table per existing group");
-            let covered = coverage
-                .get(addr)
-                .ok_or_else(|| integrity(addr, "the table has no table metadata row"))?;
+            let covered = coverage.get(addr).ok_or_else(|| integrity(addr, "the table has no table metadata row"))?;
             let l = covered.row.as_slice();
             let schema = table.schema();
-            let coverage_after = if covered.row >= max.row {
-                covered.clone()
-            } else {
-                max.clone()
-            };
+            let coverage_after = if covered.row >= max.row { covered.clone() } else { max.clone() };
             if all_new || min.row.as_slice() > l {
                 // Padding keeps tables read by position aligned. All-new rows of an as-of or
                 // sparse feature are appended alone only to a table read by key alone, where
@@ -1304,12 +1126,7 @@ impl Planner<'_> {
             let window = Self::select(&self.index.missing, &self.index.pk, |pk| {
                 pk >= min.row.as_slice() && pk <= max.row.as_slice()
             });
-            let version = features
-                .iter()
-                .filter_map(|f| rows[best[f]].version)
-                .max()
-                .unwrap_or(-1)
-                + 1;
+            let version = features.iter().filter_map(|f| rows[best[f]].version).max().unwrap_or(-1) + 1;
             let target = match options.overlap_mode {
                 OverlapMode::Merge => {
                     let fields: Vec<Field> = keys
@@ -1319,8 +1136,7 @@ impl Planner<'_> {
                         .collect::<std::result::Result<_, _>>()
                         .map_err(|e| integrity(addr, e.to_string()))?;
                     let source_schema = Arc::new(Schema::new(fields));
-                    let source =
-                        self.frame(&source_schema, features, &input_rows, &window, addr)?;
+                    let source = self.frame(&source_schema, features, &input_rows, &window, addr)?;
                     actions.push(Action::Merge {
                         addr: addr.clone(),
                         table,
@@ -1336,22 +1152,10 @@ impl Planner<'_> {
                     // incoming values of that type.
                     let mut copy_types = HashMap::new();
                     for name in features {
-                        let stored = schema
-                            .field_with_name(name)
-                            .map_err(|e| integrity(addr, e.to_string()))?
-                            .data_type();
-                        let incoming = self
-                            .input
-                            .batch
-                            .schema_ref()
-                            .field_with_name(name)?
-                            .data_type()
-                            .clone();
+                        let stored = schema.field_with_name(name).map_err(|e| integrity(addr, e.to_string()))?.data_type();
+                        let incoming = self.input.batch.schema_ref().field_with_name(name)?.data_type().clone();
                         let wide = promote(stored, &incoming)
-                            .or_else(|| {
-                                storage_type(&incoming)
-                                    .and_then(|incoming| promote(stored, &incoming))
-                            })
+                            .or_else(|| storage_type(&incoming).and_then(|incoming| promote(stored, &incoming)))
                             .ok_or_else(|| {
                                 unsupported(format!(
                                     "copy mode cannot combine feature '{name}' of type {stored} \
@@ -1379,11 +1183,7 @@ impl Planner<'_> {
                         .map_err(|e| integrity(addr, e.to_string()))?;
                     let copy_schema = Arc::new(Schema::new(fields));
                     let old = self.outside(table.as_ref(), addr, &copy_schema).await?;
-                    let window = if signal_type.dense() {
-                        &window[..]
-                    } else {
-                        &[][..]
-                    };
+                    let window = if signal_type.dense() { &window[..] } else { &[][..] };
                     let fresh = self.frame(&copy_schema, features, &input_rows, window, addr)?;
                     let batch = sort_by_keys(concat_batches(&copy_schema, [&old, &fresh])?, keys)?;
                     if frozen.num_rows() > 0 {
@@ -1394,10 +1194,7 @@ impl Planner<'_> {
                         });
                     }
                     let copy = new_table_addr(&lake.options.table_name_prefix);
-                    actions.push(Action::Create {
-                        addr: copy.clone(),
-                        batch,
-                    });
+                    actions.push(Action::Create { addr: copy.clone(), batch });
                     copy
                 }
             };
@@ -1414,18 +1211,12 @@ impl Planner<'_> {
             .filter(|(addr, _)| !homes.contains(addr.as_str()) && !unpadded.contains(addr.as_str()))
             .map(|(addr, covered)| {
                 let l = covered.row.as_slice();
-                (
-                    addr,
-                    Self::select(&self.index.new, &self.input.pk, |pk| pk <= l),
-                )
+                (addr, Self::select(&self.index.new, &self.input.pk, |pk| pk <= l))
             })
             .filter(|(_, pad)| !pad.is_empty())
             .collect();
         let opens: Vec<_> = pads.iter().map(|(addr, _)| lake.table(addr)).collect();
-        let tables: Vec<_> = futures::stream::iter(opens)
-            .buffered(16)
-            .try_collect()
-            .await?;
+        let tables: Vec<_> = futures::stream::iter(opens).buffered(16).try_collect().await?;
         for ((addr, pad), table) in pads.into_iter().zip(tables) {
             let batch = self.frame(&table.schema(), &[], &pad, &[], addr)?;
             actions.push(Action::Append {
@@ -1435,13 +1226,7 @@ impl Planner<'_> {
             });
         }
 
-        let index_batch = self.frame(
-            &index_schema,
-            &[],
-            &self.index.new,
-            &[],
-            &lake.options.index_path,
-        )?;
+        let index_batch = self.frame(&index_schema, &[], &self.index.new, &[], &lake.options.index_path)?;
         let index = Action::Append {
             addr: lake.options.index_path.clone(),
             table: index_table,
@@ -1456,16 +1241,12 @@ impl Planner<'_> {
             let columns = HashMap::from([
                 (
                     "table_addr",
-                    Arc::new(StringArray::from_iter_values(
-                        tm_rows.iter().map(|(a, _)| a),
-                    )) as ArrayRef,
+                    Arc::new(StringArray::from_iter_values(tm_rows.iter().map(|(a, _)| a))) as ArrayRef,
                 ),
                 ("last_updated", concat(&values)?),
                 (
                     "update_timestamp",
-                    Arc::new(
-                        TimestampMicrosecondArray::from(vec![now_micros(); n]).with_timezone("UTC"),
-                    ),
+                    Arc::new(TimestampMicrosecondArray::from(vec![now_micros(); n]).with_timezone("UTC")),
                 ),
             ]);
             let batch = assemble(&schema, columns, n, &lake.options.table_metadata_path)?;
@@ -1478,44 +1259,26 @@ impl Planner<'_> {
         if !fm_rows.is_empty() {
             let schema = fm_table.schema();
             let n = fm_rows.len();
-            let base: UInt32Array = fm_rows
-                .iter()
-                .map(|(r, ..)| r.map(|r| r.row as u32))
-                .collect();
-            let params = fm_rows
-                .iter()
-                .map(|(r, ..)| match (&options.feature_params, r) {
-                    (Some(p), _) => Some(p.clone()),
-                    (None, None) => Some("{}".to_string()),
-                    (None, Some(r)) => r.feature_params.clone(),
-                });
+            let base: UInt32Array = fm_rows.iter().map(|(r, ..)| r.map(|r| r.row as u32)).collect();
+            let params = fm_rows.iter().map(|(r, ..)| match (&options.feature_params, r) {
+                (Some(p), _) => Some(p.clone()),
+                (None, None) => Some("{}".to_string()),
+                (None, Some(r)) => r.feature_params.clone(),
+            });
             let mut columns: HashMap<&str, ArrayRef> = HashMap::from([
                 (
                     "feature_name",
-                    Arc::new(StringArray::from_iter_values(fm_rows.iter().map(|r| &r.1)))
-                        as ArrayRef,
+                    Arc::new(StringArray::from_iter_values(fm_rows.iter().map(|r| &r.1))) as ArrayRef,
                 ),
-                (
-                    "version",
-                    Arc::new(Int64Array::from_iter_values(fm_rows.iter().map(|r| r.2))),
-                ),
-                (
-                    "table_addr",
-                    Arc::new(StringArray::from_iter_values(fm_rows.iter().map(|r| &r.3))),
-                ),
+                ("version", Arc::new(Int64Array::from_iter_values(fm_rows.iter().map(|r| r.2)))),
+                ("table_addr", Arc::new(StringArray::from_iter_values(fm_rows.iter().map(|r| &r.3)))),
                 (
                     "owner",
-                    Arc::new(StringArray::from_iter_values(std::iter::repeat_n(
-                        options.owner.as_str(),
-                        n,
-                    ))),
+                    Arc::new(StringArray::from_iter_values(std::iter::repeat_n(options.owner.as_str(), n))),
                 ),
                 (
                     "signal_type",
-                    Arc::new(StringArray::from_iter_values(std::iter::repeat_n(
-                        options.signal_type.as_str(),
-                        n,
-                    ))),
+                    Arc::new(StringArray::from_iter_values(std::iter::repeat_n(options.signal_type.as_str(), n))),
                 ),
                 ("feature_params", Arc::new(StringArray::from_iter(params))),
             ]);
@@ -1542,11 +1305,7 @@ impl Planner<'_> {
             .lake
             .sort_keys
             .iter()
-            .map(|k| {
-                index
-                    .field_with_name(k)
-                    .map(|f| Field::new(k, f.data_type().clone(), true))
-            })
+            .map(|k| index.field_with_name(k).map(|f| Field::new(k, f.data_type().clone(), true)))
             .collect::<std::result::Result<_, _>>()
             .map_err(|e| integrity(&self.lake.options.index_path, e.to_string()))?;
         for name in features {
@@ -1563,12 +1322,7 @@ impl Planner<'_> {
     }
 }
 
-async fn run(
-    action: Action,
-    store: &dyn TableStore,
-    keys: &[String],
-    commits: &Commits,
-) -> Result<()> {
+async fn run(action: Action, store: &dyn TableStore, keys: &[String], commits: &Commits) -> Result<()> {
     match action {
         Action::Append { addr, table, batch } => {
             if batch.num_rows() > 0 {
@@ -1602,9 +1356,7 @@ async fn run(
 fn written(error: Error, committed: &mut Vec<String>) -> Error {
     match error {
         Error::Write {
-            committed: written,
-            source,
-            ..
+            committed: written, source, ..
         } => {
             committed.extend(written);
             *source
@@ -1662,9 +1414,7 @@ pub(crate) async fn commit(
     }
     match failure {
         None => Ok(committed),
-        Some((_, conflict @ Error::Conflict { .. })) if committed.is_empty() && only_conflicts => {
-            Err(conflict)
-        }
+        Some((_, conflict @ Error::Conflict { .. })) if committed.is_empty() && only_conflicts => Err(conflict),
         Some((phase, source)) => Err(Error::Write {
             phase,
             committed,
@@ -1684,19 +1434,12 @@ mod tests {
     #[test]
     fn row_count_rejects_more_rows_than_take_indices_hold() {
         assert_eq!(row_count(u32::MAX as usize).unwrap(), u32::MAX);
-        assert!(matches!(
-            row_count(u32::MAX as usize + 1),
-            Err(Error::InvalidArgument(_))
-        ));
+        assert!(matches!(row_count(u32::MAX as usize + 1), Err(Error::InvalidArgument(_))));
     }
 
     #[test]
     fn keys_are_hashed_and_sorted_the_same_in_any_number_of_parts() {
-        let converter = RowConverter::new(vec![
-            SortField::new(DataType::Int64),
-            SortField::new(DataType::Utf8),
-        ])
-        .unwrap();
+        let converter = RowConverter::new(vec![SortField::new(DataType::Int64), SortField::new(DataType::Utf8)]).unwrap();
         let rows = |keys: &[(i64, String)]| {
             let ts = Int64Array::from_iter_values(keys.iter().map(|k| k.0));
             let sym = StringArray::from_iter_values(keys.iter().map(|k| &k.1));
@@ -1704,17 +1447,11 @@ mod tests {
             converter.convert_columns(&columns).unwrap()
         };
         // Index keys are distinct and out of order; input keys repeat and partly overlap them.
-        let index: Vec<(i64, String)> = (0..300)
-            .map(|i| (i * 7 % 300 / 3, format!("s{}", i * 7 % 3)))
-            .collect();
-        let input: Vec<(i64, String)> = (0..400)
-            .map(|i| (i * 13 % 160 + 50, format!("s{}", i % 2)))
-            .collect();
+        let index: Vec<(i64, String)> = (0..300).map(|i| (i * 7 % 300 / 3, format!("s{}", i * 7 % 3))).collect();
+        let input: Vec<(i64, String)> = (0..400).map(|i| (i * 13 % 160 + 50, format!("s{}", i % 2))).collect();
         let keep = |r: usize| r % 7 != 3;
         let mut seen = HashSet::new();
-        let firsts: Vec<bool> = (0..input.len())
-            .map(|r| keep(r) && seen.insert(&input[r]))
-            .collect();
+        let firsts: Vec<bool> = (0..input.len()).map(|r| keep(r) && seen.insert(&input[r])).collect();
         let in_input: Vec<bool> = index.iter().map(|k| input.contains(k)).collect();
         let in_index: Vec<bool> = input.iter().map(|k| index.contains(k)).collect();
         assert!(in_input.contains(&true) && in_input.contains(&false));
@@ -1756,10 +1493,7 @@ mod tests {
 
     /// A lake in `store` keyed on `ts` and `sym`.
     fn lake(store: Arc<dyn TableStore>) -> Lake {
-        let index = Schema::new(vec![
-            Field::new("ts", DataType::Int64, true),
-            Field::new("sym", DataType::Utf8, true),
-        ]);
+        let index = Schema::new(vec![Field::new("ts", DataType::Int64, true), Field::new("sym", DataType::Utf8, true)]);
         let options = LakeOptions {
             primary_sort_key: "ts".into(),
             ..Default::default()
@@ -1772,26 +1506,17 @@ mod tests {
     /// of index rows after it.
     fn raced_write(feature: bool) -> (Error, usize) {
         let lake = lake(Arc::new(MemoryStore::new()));
-        lake.add(vec![frame(&[1, 2])], &AddOptions::default())
-            .unwrap();
+        lake.add(vec![frame(&[1, 2])], &AddOptions::default()).unwrap();
         block_on(async {
-            let (actions, index, metadata) = lake
-                .plan(vec![frame(&[3])], &AddOptions::default())
-                .await
-                .unwrap();
+            let (actions, index, metadata) = lake.plan(vec![frame(&[3])], &AddOptions::default()).await.unwrap();
             let raced = if feature {
                 actions[0].addr().to_string()
             } else {
                 lake.options.index_path.clone()
             };
             let other = lake.store.open(&raced).await.unwrap().unwrap();
-            other
-                .set_column_metadata("ts", HashMap::from([("k".into(), "v".into())]))
-                .await
-                .unwrap();
-            let error = commit(&lake, actions, Some(index), metadata, &Commits::default())
-                .await
-                .unwrap_err();
+            other.set_column_metadata("ts", HashMap::from([("k".into(), "v".into())])).await.unwrap();
+            let error = commit(&lake, actions, Some(index), metadata, &Commits::default()).await.unwrap_err();
             let index = lake.read_batch(&lake.options.index_path).await.unwrap();
             (error, index.num_rows())
         })
@@ -1805,10 +1530,7 @@ mod tests {
         assert_eq!(rows, 2);
 
         let (error, rows) = raced_write(false);
-        let Error::Write {
-            committed, source, ..
-        } = error
-        else {
+        let Error::Write { committed, source, .. } = error else {
             panic!("{error}");
         };
         assert_eq!(committed.len(), 1);
@@ -1820,21 +1542,15 @@ mod tests {
     fn a_write_over_an_index_with_duplicate_keys_fails() {
         let store = Arc::new(MemoryStore::new());
         let lake = lake(store.clone());
-        lake.add(vec![frame(&[1, 2])], &AddOptions::default())
-            .unwrap();
+        lake.add(vec![frame(&[1, 2])], &AddOptions::default()).unwrap();
         block_on(async {
             let index = store.open(&lake.options.index_path).await.unwrap().unwrap();
-            index
-                .append(frame(&[1]).project(&[0, 1]).unwrap())
-                .await
-                .unwrap();
+            index.append(frame(&[1]).project(&[0, 1]).unwrap()).await.unwrap();
         })
         .unwrap();
         // Whether or not the input holds the repeated key.
         for ts in [1, 3] {
-            let error = lake
-                .add(vec![frame(&[ts])], &AddOptions::default())
-                .unwrap_err();
+            let error = lake.add(vec![frame(&[ts])], &AddOptions::default()).unwrap_err();
             assert!(
                 matches!(&error, Error::Integrity { kind, .. } if kind == "the index holds duplicate keys"),
                 "{error}"
@@ -1890,12 +1606,7 @@ mod tests {
             }))
         }
 
-        async fn create(
-            &self,
-            name: &str,
-            batch: RecordBatch,
-            options: &CreateOptions,
-        ) -> Result<()> {
+        async fn create(&self, name: &str, batch: RecordBatch, options: &CreateOptions) -> Result<()> {
             self.inner.create(name, batch, options).await
         }
     }
@@ -1906,12 +1617,7 @@ mod tests {
             self.inner.schema()
         }
 
-        async fn scan(
-            &self,
-            columns: Option<&[String]>,
-            dnf: &Dnf,
-            batch_size: usize,
-        ) -> Result<TableScan> {
+        async fn scan(&self, columns: Option<&[String]>, dnf: &Dnf, batch_size: usize) -> Result<TableScan> {
             if let Some((races, rows)) = &self.race {
                 let race = {
                     let mut left = races.lock().unwrap();
@@ -1940,20 +1646,11 @@ mod tests {
             self.inner.append_merging(batch).await
         }
 
-        async fn merge(
-            self: Box<Self>,
-            source: RecordBatch,
-            keys: &[String],
-            update: &[String],
-        ) -> Result<()> {
+        async fn merge(self: Box<Self>, source: RecordBatch, keys: &[String], update: &[String]) -> Result<()> {
             self.inner.merge(source, keys, update).await
         }
 
-        async fn set_column_metadata(
-            self: Box<Self>,
-            column: &str,
-            metadata: HashMap<String, String>,
-        ) -> Result<Box<dyn StoredTable>> {
+        async fn set_column_metadata(self: Box<Self>, column: &str, metadata: HashMap<String, String>) -> Result<Box<dyn StoredTable>> {
             self.inner.set_column_metadata(column, metadata).await
         }
 
@@ -1984,9 +1681,7 @@ mod tests {
         let mut fields = batch.schema().fields().to_vec();
         fields.push(Arc::new(Field::new("y", DataType::Float64, true)));
         let mut columns = batch.columns().to_vec();
-        columns.push(Arc::new(Float64Array::from_iter_values(
-            ts.iter().map(|&t| t as f64),
-        )));
+        columns.push(Arc::new(Float64Array::from_iter_values(ts.iter().map(|&t| t as f64))));
         RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap()
     }
 
@@ -1995,35 +1690,24 @@ mod tests {
         let path = &lake.options.transaction_log_path;
         let log = block_on(lake.read_batch(path)).unwrap().unwrap();
         let statuses = string_column(&log, "status").unwrap().into_iter().flatten();
-        statuses
-            .zip(string_column(&log, "error").unwrap())
-            .collect()
+        statuses.zip(string_column(&log, "error").unwrap()).collect()
     }
 
     /// The table of the latest version of each feature.
     fn tables(lake: &Lake) -> HashMap<String, Option<String>> {
         let path = &lake.options.feature_metadata_path;
         let rows = feature_rows(&block_on(lake.read_batch(path)).unwrap().unwrap()).unwrap();
-        latest(&rows)
-            .into_iter()
-            .map(|(name, i)| (name, rows[i].table_addr.clone()))
-            .collect()
+        latest(&rows).into_iter().map(|(name, i)| (name, rows[i].table_addr.clone())).collect()
     }
 
     #[test]
     fn a_write_commits_to_each_table_through_the_version_it_read_and_runs_again() {
         let defaults = LakeOptions::default();
-        for raced in [
-            defaults.index_path,
-            defaults.feature_metadata_path,
-            defaults.table_metadata_path,
-        ] {
+        for raced in [defaults.index_path, defaults.feature_metadata_path, defaults.table_metadata_path] {
             let (lake, races) = racing(&raced, None);
-            lake.add(vec![frame(&[1, 2])], &AddOptions::default())
-                .unwrap();
+            lake.add(vec![frame(&[1, 2])], &AddOptions::default()).unwrap();
             *races.lock().unwrap() = 1;
-            lake.add(vec![with_y(&[3])], &AddOptions::default())
-                .unwrap();
+            lake.add(vec![with_y(&[3])], &AddOptions::default()).unwrap();
             assert_eq!(*races.lock().unwrap(), 0, "{raced} was not read");
             // The first attempt conflicted on the raced table and was rolled back.
             let log = log(&lake);
@@ -2042,17 +1726,11 @@ mod tests {
     fn a_write_that_conflicts_on_every_attempt_returns_the_conflict() {
         let tm = LakeOptions::default().table_metadata_path;
         let (lake, races) = racing(&tm, None);
-        lake.add(vec![frame(&[1, 2])], &AddOptions::default())
-            .unwrap();
+        lake.add(vec![frame(&[1, 2])], &AddOptions::default()).unwrap();
         *races.lock().unwrap() = usize::MAX;
         // A new feature over existing keys, as concurrent writers of different features write.
-        let error = lake
-            .add(vec![with_y(&[1, 2])], &AddOptions::default())
-            .unwrap_err();
-        assert!(
-            matches!(&error, Error::Conflict { table } if *table == tm),
-            "{error}"
-        );
+        let error = lake.add(vec![with_y(&[1, 2])], &AddOptions::default()).unwrap_err();
+        assert!(matches!(&error, Error::Conflict { table } if *table == tm), "{error}");
         let attempts = ATTEMPTS as usize;
         assert_eq!(usize::MAX - *races.lock().unwrap(), attempts);
         let statuses: Vec<String> = log(&lake).into_iter().map(|(s, _)| s).collect();
@@ -2064,10 +1742,8 @@ mod tests {
     #[test]
     fn a_consolidation_whose_table_metadata_conflicts_runs_again() {
         let (lake, races) = racing(&LakeOptions::default().table_metadata_path, None);
-        lake.add(vec![frame(&[1, 2])], &AddOptions::default())
-            .unwrap();
-        lake.add(vec![with_y(&[3])], &AddOptions::default())
-            .unwrap();
+        lake.add(vec![frame(&[1, 2])], &AddOptions::default()).unwrap();
+        lake.add(vec![with_y(&[3])], &AddOptions::default()).unwrap();
         *races.lock().unwrap() = 1;
         let addr = lake.consolidate(&["x", "y"]).unwrap().unwrap();
         assert_eq!(*races.lock().unwrap(), 0);
@@ -2081,14 +1757,11 @@ mod tests {
     fn a_runtime_computed_feature_registered_meanwhile_is_not_registered_again() {
         // Another writer registers `c` as soon as the feature metadata is read.
         let fm = LakeOptions::default().feature_metadata_path;
-        let schema = lake(Arc::new(MemoryStore::new()))
-            .feature_metadata_schema()
-            .unwrap();
+        let schema = lake(Arc::new(MemoryStore::new())).feature_metadata_schema().unwrap();
         let name = Arc::new(StringArray::from(vec!["c"])) as ArrayRef;
         let row = assemble(&schema, HashMap::from([("feature_name", name)]), 1, &fm).unwrap();
         let (lake, races) = racing(&fm, Some(row));
-        lake.add(vec![frame(&[1, 2])], &AddOptions::default())
-            .unwrap();
+        lake.add(vec![frame(&[1, 2])], &AddOptions::default()).unwrap();
         *races.lock().unwrap() = 1;
         let expression = crate::Expression {
             name: "c".into(),
@@ -2096,10 +1769,7 @@ mod tests {
             roots: vec!["x".into()],
         };
         let error = lake.add_expressions(&[expression], "me").unwrap_err();
-        assert!(
-            matches!(&error, Error::InvalidArgument(m) if m.contains("already registered")),
-            "{error}"
-        );
+        assert!(matches!(&error, Error::InvalidArgument(m) if m.contains("already registered")), "{error}");
     }
 
     #[test]
@@ -2108,21 +1778,11 @@ mod tests {
         let lake = lake(store.clone());
         block_on(async {
             for name in ["a", "b"] {
-                store
-                    .create(name, frame(&[1]), &CreateOptions::default())
-                    .await
-                    .unwrap();
+                store.create(name, frame(&[1]), &CreateOptions::default()).await.unwrap();
             }
             let a = store.open("a").await.unwrap().unwrap();
             let b = store.open("b").await.unwrap().unwrap();
-            store
-                .open("a")
-                .await
-                .unwrap()
-                .unwrap()
-                .append(frame(&[2]))
-                .await
-                .unwrap();
+            store.open("a").await.unwrap().unwrap().append(frame(&[2])).await.unwrap();
             let mismatched = frame(&[3]).project(&[0, 1]).unwrap();
             let actions = vec![
                 Action::Append {
@@ -2136,9 +1796,7 @@ mod tests {
                     batch: mismatched,
                 },
             ];
-            let error = commit(&lake, actions, None, vec![], &Commits::default())
-                .await
-                .unwrap_err();
+            let error = commit(&lake, actions, None, vec![], &Commits::default()).await.unwrap_err();
             let Error::Write { source, .. } = &error else {
                 panic!("{error}");
             };

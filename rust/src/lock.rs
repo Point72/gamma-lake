@@ -117,9 +117,7 @@ pub(crate) struct LockingStore {
 
 impl fmt::Debug for LockingStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LockingStore")
-            .field("inner", &self.inner)
-            .finish_non_exhaustive()
+        f.debug_struct("LockingStore").field("inner", &self.inner).finish_non_exhaustive()
     }
 }
 
@@ -134,16 +132,11 @@ impl TableStore for LockingStore {
     }
 
     async fn open(&self, name: &str) -> Result<Option<Box<dyn StoredTable>>> {
-        Ok(self
-            .inner
-            .open(name)
-            .await?
-            .map(|table| self.wrap(name, table)))
+        Ok(self.inner.open(name).await?.map(|table| self.wrap(name, table)))
     }
 
     async fn create(&self, name: &str, batch: RecordBatch, options: &CreateOptions) -> Result<()> {
-        self.commit(name, self.inner.create(name, batch, options))
-            .await
+        self.commit(name, self.inner.create(name, batch, options)).await
     }
 }
 
@@ -161,11 +154,7 @@ impl LockingStore {
     }
 
     /// Runs `op`, a commit to table `name`, while the table is locked.
-    async fn commit<T>(
-        &self,
-        name: &str,
-        op: impl std::future::Future<Output = Result<T>>,
-    ) -> Result<T> {
+    async fn commit<T>(&self, name: &str, op: impl std::future::Future<Output = Result<T>>) -> Result<T> {
         let target = self.inner.table_location(name)?;
         locked(&self.lock, target, name, op).await
     }
@@ -183,36 +172,17 @@ impl StoredTable for LockingTable {
         self.table.schema()
     }
 
-    async fn scan(
-        &self,
-        columns: Option<&[String]>,
-        dnf: &Dnf,
-        batch_size: usize,
-    ) -> Result<TableScan> {
+    async fn scan(&self, columns: Option<&[String]>, dnf: &Dnf, batch_size: usize) -> Result<TableScan> {
         self.table.scan(columns, dnf, batch_size).await
     }
 
-    async fn scan_ordered(
-        &self,
-        columns: Option<&[String]>,
-        dnf: &Dnf,
-        batch_size: usize,
-        order: &[String],
-    ) -> Result<TableScan> {
-        self.table
-            .scan_ordered(columns, dnf, batch_size, order)
-            .await
+    async fn scan_ordered(&self, columns: Option<&[String]>, dnf: &Dnf, batch_size: usize, order: &[String]) -> Result<TableScan> {
+        self.table.scan_ordered(columns, dnf, batch_size, order).await
     }
 
-    async fn rewrite_ordered(
-        self: Box<Self>,
-        order: &[String],
-        budget: Option<usize>,
-    ) -> Result<bool> {
+    async fn rewrite_ordered(self: Box<Self>, order: &[String], budget: Option<usize>) -> Result<bool> {
         let Self { store, name, table } = *self;
-        store
-            .commit(&name, table.rewrite_ordered(order, budget))
-            .await
+        store.commit(&name, table.rewrite_ordered(order, budget)).await
     }
 
     async fn append(self: Box<Self>, batch: RecordBatch) -> Result<()> {
@@ -225,36 +195,20 @@ impl StoredTable for LockingTable {
         store.commit(&name, table.append_merging(batch)).await
     }
 
-    async fn merge(
-        self: Box<Self>,
-        source: RecordBatch,
-        keys: &[String],
-        update: &[String],
-    ) -> Result<()> {
+    async fn merge(self: Box<Self>, source: RecordBatch, keys: &[String], update: &[String]) -> Result<()> {
         let Self { store, name, table } = *self;
         store.commit(&name, table.merge(source, keys, update)).await
     }
 
-    async fn set_column_metadata(
-        self: Box<Self>,
-        column: &str,
-        metadata: HashMap<String, String>,
-    ) -> Result<Box<dyn StoredTable>> {
+    async fn set_column_metadata(self: Box<Self>, column: &str, metadata: HashMap<String, String>) -> Result<Box<dyn StoredTable>> {
         let Self { store, name, table } = *self;
-        let table = store
-            .commit(&name, table.set_column_metadata(column, metadata))
-            .await?;
+        let table = store.commit(&name, table.set_column_metadata(column, metadata)).await?;
         Ok(store.wrap(&name, table))
     }
 
-    async fn set_columns_metadata(
-        self: Box<Self>,
-        updates: Vec<(String, HashMap<String, String>)>,
-    ) -> Result<()> {
+    async fn set_columns_metadata(self: Box<Self>, updates: Vec<(String, HashMap<String, String>)>) -> Result<()> {
         let Self { store, name, table } = *self;
-        store
-            .commit(&name, table.set_columns_metadata(updates))
-            .await
+        store.commit(&name, table.set_columns_metadata(updates)).await
     }
 
     async fn restore(self: Box<Self>, at: i64) -> Result<bool> {
@@ -345,12 +299,7 @@ mod tests {
     fn dropped_while_holding_releases() {
         let counting = Arc::new(Counting::default());
         let lock: Arc<dyn TableLock> = counting.clone();
-        let mut op = Box::pin(locked(
-            &lock,
-            "t".into(),
-            "t",
-            futures::future::pending::<Result<()>>(),
-        ));
+        let mut op = Box::pin(locked(&lock, "t".into(), "t", futures::future::pending::<Result<()>>()));
         let deadline = Instant::now() + Duration::from_secs(10);
         while counting.acquired.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
             assert!((&mut op).now_or_never().is_none());
@@ -367,9 +316,7 @@ mod tests {
         let counting = Arc::new(Counting::default());
         let lock: Arc<dyn TableLock> = counting.clone();
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            futures::executor::block_on(locked::<(), _>(&lock, "t".into(), "t", async {
-                panic!("boom")
-            }))
+            futures::executor::block_on(locked::<(), _>(&lock, "t".into(), "t", async { panic!("boom") }))
         }));
         assert!(panicked.is_err());
         released_once(&counting);
