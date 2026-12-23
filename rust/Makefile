@@ -48,12 +48,16 @@ CAPI_LINK := -L$(CAPI_LIB_DIR) -lgamma_lake_capi -Wl,-rpath,$(CAPI_LIB_DIR)
 
 .PHONY: test-capi
 test-capi: build  ## run the C and C++ tests of the C ABI library
+ifeq ($(OS),Windows_NT)
+	@echo "test-capi: skipped on Windows, where the tests' POSIX calls (fork, mkdtemp) are missing"
+else
 	mkdir -p $(CAPI_TEST_DIR)
 	for test in abi read write; do \
 		$(CC) -std=c11 $(CAPI_FLAGS) capi/tests/$$test.c $(CAPI_LINK) -o $(CAPI_TEST_DIR)/$$test && $(CAPI_TEST_DIR)/$$test || exit 1; \
 	done
 	$(CXX) -std=c++17 $(CAPI_FLAGS) capi/tests/lake.cpp capi/tests/lake_second_tu.cpp $(CAPI_LINK) -o $(CAPI_TEST_DIR)/lake
 	$(CAPI_TEST_DIR)/lake
+endif
 
 .PHONY: dist publish
 dist:  ## create dist
