@@ -69,8 +69,7 @@ impl Buffered {
             let batch = self.batches.pop_front().expect("rows are buffered");
             if batch.num_rows() > needed {
                 parts.push(batch.slice(0, needed));
-                self.batches
-                    .push_front(batch.slice(needed, batch.num_rows() - needed));
+                self.batches.push_front(batch.slice(needed, batch.num_rows() - needed));
                 self.rows -= needed;
                 needed = 0;
             } else {
@@ -92,10 +91,7 @@ struct Validator {
 
 impl Validator {
     fn new(index: &Schema, keys: usize) -> DfResult<Self> {
-        let fields = index.fields()[..keys]
-            .iter()
-            .map(|f| SortField::new(f.data_type().clone()))
-            .collect();
+        let fields = index.fields()[..keys].iter().map(|f| SortField::new(f.data_type().clone())).collect();
         Ok(Self {
             converter: RowConverter::new(fields)?,
             last: None,
@@ -118,10 +114,7 @@ impl Validator {
                 };
                 let exact = cast_with_options(column, target, &strict)
                     .ok()
-                    .filter(|c| {
-                        cast_with_options(c, column.data_type(), &strict)
-                            .is_ok_and(|back| back.to_data() == column.to_data())
-                    });
+                    .filter(|c| cast_with_options(c, column.data_type(), &strict).is_ok_and(|back| back.to_data() == column.to_data()));
                 exact.ok_or_else(|| {
                     integrity(
                         name,
@@ -146,11 +139,7 @@ impl Validator {
                 Some(rows.row(i - 1))
             };
             if previous == Some(rows.row(i)) {
-                return Err(integrity(
-                    "index",
-                    format!("duplicate sort keys at row {}", offset + i),
-                )
-                .into());
+                return Err(integrity("index", format!("duplicate sort keys at row {}", offset + i)).into());
             }
         }
         if rows.num_rows() > 0 {
@@ -202,9 +191,7 @@ pub(crate) fn zip_aligned(
             })
             .collect::<Vec<_>>(),
     ));
-    let validator = validate
-        .then(|| Validator::new(&index_schema, keys))
-        .transpose()?;
+    let validator = validate.then(|| Validator::new(&index_schema, keys)).transpose()?;
 
     struct State {
         inputs: Vec<Buffered>,
@@ -226,63 +213,33 @@ pub(crate) fn zip_aligned(
             let n = if bounded {
                 state.inputs[0].rows.min(batch_size)
             } else {
-                state
-                    .inputs
-                    .iter()
-                    .map(|i| i.rows.min(batch_size))
-                    .max()
-                    .unwrap_or(0)
+                state.inputs.iter().map(|i| i.rows.min(batch_size)).max().unwrap_or(0)
             };
             if n == 0 {
                 if bounded && state.validator.is_some() {
                     if let Some(input) = state.inputs.iter().skip(1).find(|i| i.rows > 0) {
-                        return Err(integrity(
-                            &input.name,
-                            format!("more rows than the index (from row {})", state.offset),
-                        )
-                        .into());
+                        return Err(integrity(&input.name, format!("more rows than the index (from row {})", state.offset)).into());
                     }
                 }
                 return Ok(None);
             }
-            let taken = state
-                .inputs
-                .iter_mut()
-                .map(|i| i.take(n))
-                .collect::<DfResult<Vec<_>>>()?;
+            let taken = state.inputs.iter_mut().map(|i| i.take(n)).collect::<DfResult<Vec<_>>>()?;
             if let Some(validator) = state.validator.as_mut() {
                 let index_rows = validator.rows("index", &taken[0], keys, &index_schema)?;
                 validator.check_index(&index_rows, state.offset)?;
                 // Inputs without keys are built from the index and so match it.
-                let keyed = state
-                    .inputs
-                    .iter()
-                    .zip(&taken)
-                    .skip(1)
-                    .filter(|(i, _)| i.keys > 0);
+                let keyed = state.inputs.iter().zip(&taken).skip(1).filter(|(i, _)| i.keys > 0);
                 for (input, batch) in keyed {
                     if batch.num_rows() > taken[0].num_rows() {
                         return Err(integrity(
                             &input.name,
-                            format!(
-                                "more rows than the index (from row {})",
-                                state.offset + taken[0].num_rows()
-                            ),
+                            format!("more rows than the index (from row {})", state.offset + taken[0].num_rows()),
                         )
                         .into());
                     }
                     let rows = validator.rows(&input.name, batch, input.keys, &index_schema)?;
-                    if let Some(i) =
-                        (0..rows.num_rows()).find(|&i| rows.row(i) != index_rows.row(i))
-                    {
-                        return Err(integrity(
-                            &input.name,
-                            format!(
-                                "sort keys at row {} differ from the index",
-                                state.offset + i
-                            ),
-                        )
-                        .into());
+                    if let Some(i) = (0..rows.num_rows()).find(|&i| rows.row(i) != index_rows.row(i)) {
+                        return Err(integrity(&input.name, format!("sort keys at row {} differ from the index", state.offset + i)).into());
                     }
                 }
             }
@@ -300,11 +257,7 @@ pub(crate) fn zip_aligned(
                 })
                 .collect::<DfResult<Vec<_>>>()?;
             state.offset += n;
-            let batch = RecordBatch::try_new_with_options(
-                schema,
-                columns,
-                &RecordBatchOptions::new().with_row_count(Some(n)),
-            )?;
+            let batch = RecordBatch::try_new_with_options(schema, columns, &RecordBatchOptions::new().with_row_count(Some(n)))?;
             Ok(Some((batch, state)))
         }
     });
@@ -317,11 +270,7 @@ mod tests {
     use arrow::array::{AsArray, Float64Array, Int64Array};
     use arrow::datatypes::{DataType, Float64Type, Int64Type};
 
-    fn stream(
-        name: &str,
-        batches: Vec<Vec<Option<i64>>>,
-        value: Option<&str>,
-    ) -> SendableRecordBatchStream {
+    fn stream(name: &str, batches: Vec<Vec<Option<i64>>>, value: Option<&str>) -> SendableRecordBatchStream {
         let mut fields = vec![Field::new(name, DataType::Int64, true)];
         if let Some(v) = value {
             fields.push(Field::new(v, DataType::Float64, true));
@@ -333,18 +282,13 @@ mod tests {
                 let mut columns: Vec<ArrayRef> = vec![Arc::new(Int64Array::from(keys.clone()))];
                 if value.is_some() {
                     columns.push(Arc::new(Float64Array::from(
-                        keys.iter()
-                            .map(|k| k.map(|k| k as f64 * 10.0))
-                            .collect::<Vec<_>>(),
+                        keys.iter().map(|k| k.map(|k| k as f64 * 10.0)).collect::<Vec<_>>(),
                     )));
                 }
                 Ok(RecordBatch::try_new(schema.clone(), columns).unwrap())
             })
             .collect::<Vec<_>>();
-        Box::pin(RecordBatchStreamAdapter::new(
-            schema,
-            futures::stream::iter(batches),
-        ))
+        Box::pin(RecordBatchStreamAdapter::new(schema, futures::stream::iter(batches)))
     }
 
     fn table(name: &str, batches: Vec<Vec<Option<i64>>>) -> AlignInput {
@@ -355,36 +299,14 @@ mod tests {
         }
     }
 
-    fn run(
-        index: Vec<Vec<Option<i64>>>,
-        tables: Vec<AlignInput>,
-        batch_size: usize,
-        validate: bool,
-    ) -> DfResult<Vec<RecordBatch>> {
+    fn run(index: Vec<Vec<Option<i64>>>, tables: Vec<AlignInput>, batch_size: usize, validate: bool) -> DfResult<Vec<RecordBatch>> {
         zip(index, tables, batch_size, validate, false)
     }
 
-    fn zip(
-        index: Vec<Vec<Option<i64>>>,
-        tables: Vec<AlignInput>,
-        batch_size: usize,
-        validate: bool,
-        bounded: bool,
-    ) -> DfResult<Vec<RecordBatch>> {
+    fn zip(index: Vec<Vec<Option<i64>>>, tables: Vec<AlignInput>, batch_size: usize, validate: bool, bounded: bool) -> DfResult<Vec<RecordBatch>> {
         let layout = (1..=tables.len()).map(|i| (i, 1)).chain([(0, 0)]).collect();
-        let stream = zip_aligned(
-            stream("k", index, None),
-            1,
-            tables,
-            layout,
-            batch_size,
-            validate,
-            bounded,
-        )?;
-        crate::runtime::block_on(stream.collect::<Vec<_>>())
-            .unwrap()
-            .into_iter()
-            .collect()
+        let stream = zip_aligned(stream("k", index, None), 1, tables, layout, batch_size, validate, bounded)?;
+        crate::runtime::block_on(stream.collect::<Vec<_>>()).unwrap().into_iter().collect()
     }
 
     fn column(batches: &[RecordBatch], i: usize) -> Vec<Option<f64>> {
@@ -400,48 +322,25 @@ mod tests {
     fn keys(batches: &[RecordBatch], i: usize) -> Vec<Option<i64>> {
         batches
             .iter()
-            .flat_map(|b| {
-                b.column(i)
-                    .as_primitive::<Int64Type>()
-                    .iter()
-                    .collect::<Vec<_>>()
-            })
+            .flat_map(|b| b.column(i).as_primitive::<Int64Type>().iter().collect::<Vec<_>>())
             .collect()
     }
 
     #[test]
     fn zips_by_position_across_batch_boundaries() {
         let index = vec![vec![Some(1), Some(2)], vec![Some(3), Some(4), Some(5)]];
-        let a = table(
-            "a",
-            vec![vec![Some(1)], vec![Some(2), Some(3), Some(4), Some(5)]],
-        );
+        let a = table("a", vec![vec![Some(1)], vec![Some(2), Some(3), Some(4), Some(5)]]);
         let b = table("b", vec![vec![Some(1), Some(2), Some(3)]]);
         let out = run(index, vec![a, b], 2, true).unwrap();
-        assert_eq!(
-            out.iter().map(RecordBatch::num_rows).collect::<Vec<_>>(),
-            vec![2, 2, 1]
-        );
+        assert_eq!(out.iter().map(RecordBatch::num_rows).collect::<Vec<_>>(), vec![2, 2, 1]);
         assert_eq!(keys(&out, 2), (1..=5).map(Some).collect::<Vec<_>>());
-        assert_eq!(
-            column(&out, 0),
-            [10., 20., 30., 40., 50.].map(Some).to_vec()
-        );
-        assert_eq!(
-            column(&out, 1),
-            vec![Some(10.), Some(20.), Some(30.), None, None]
-        );
+        assert_eq!(column(&out, 0), [10., 20., 30., 40., 50.].map(Some).to_vec());
+        assert_eq!(column(&out, 1), vec![Some(10.), Some(20.), Some(30.), None, None]);
     }
 
     #[test]
     fn longer_tables_extend_the_output_without_validation() {
-        let out = run(
-            vec![vec![Some(1)]],
-            vec![table("a", vec![vec![Some(1), Some(2)]])],
-            8,
-            false,
-        )
-        .unwrap();
+        let out = run(vec![vec![Some(1)]], vec![table("a", vec![vec![Some(1), Some(2)]])], 8, false).unwrap();
         assert_eq!(keys(&out, 1), vec![Some(1), None]);
         assert_eq!(column(&out, 0), vec![Some(10.), Some(20.)]);
     }
@@ -460,8 +359,7 @@ mod tests {
         assert_eq!(column(&out, 1), vec![Some(10.), Some(20.)]);
         let message = integrity_message(zip(vec![vec![Some(1), Some(2)]], tables(), 1, true, true));
         assert!(
-            message.contains("table long")
-                && message.contains("more rows than the index (from row 2)"),
+            message.contains("table long") && message.contains("more rows than the index (from row 2)"),
             "{message}"
         );
     }
@@ -498,47 +396,27 @@ mod tests {
             8,
             true,
         ));
-        assert!(
-            message.contains("table a") && message.contains("row 1"),
-            "{message}"
-        );
+        assert!(message.contains("table a") && message.contains("row 1"), "{message}");
     }
 
     #[test]
     fn validation_rejects_tables_longer_than_the_index() {
-        let message = integrity_message(run(
-            vec![vec![Some(1)]],
-            vec![table("a", vec![vec![Some(1), Some(2)]])],
-            8,
-            true,
-        ));
+        let message = integrity_message(run(vec![vec![Some(1)]], vec![table("a", vec![vec![Some(1), Some(2)]])], 8, true));
         assert!(message.contains("more rows than the index"), "{message}");
     }
 
     #[test]
     fn validation_rejects_duplicate_index_keys_across_batches() {
-        let message = integrity_message(run(
-            vec![vec![Some(1), Some(2)], vec![Some(2)]],
-            vec![],
-            2,
-            true,
-        ));
-        assert!(
-            message.contains("duplicate sort keys at row 2"),
-            "{message}"
-        );
+        let message = integrity_message(run(vec![vec![Some(1), Some(2)], vec![Some(2)]], vec![], 2, true));
+        assert!(message.contains("duplicate sort keys at row 2"), "{message}");
     }
 
     fn float_keyed(name: &str, keys: Vec<f64>) -> AlignInput {
         let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Float64, true)]));
-        let batch =
-            RecordBatch::try_new(schema.clone(), vec![Arc::new(Float64Array::from(keys))]).unwrap();
+        let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(Float64Array::from(keys))]).unwrap();
         AlignInput {
             name: name.into(),
-            stream: Box::pin(RecordBatchStreamAdapter::new(
-                schema,
-                futures::stream::iter([Ok(batch)]),
-            )),
+            stream: Box::pin(RecordBatchStreamAdapter::new(schema, futures::stream::iter([Ok(batch)]))),
             keys: 1,
         }
     }
@@ -548,15 +426,7 @@ mod tests {
         let index = || vec![vec![Some(1), Some(2)]];
         let layout = || vec![(0, 0)];
         let read = |table| {
-            let stream = zip_aligned(
-                stream("k", index(), None),
-                1,
-                vec![table],
-                layout(),
-                8,
-                true,
-                false,
-            )?;
+            let stream = zip_aligned(stream("k", index(), None), 1, vec![table], layout(), 8, true, false)?;
             crate::runtime::block_on(stream.collect::<Vec<_>>())
                 .unwrap()
                 .into_iter()

@@ -22,9 +22,7 @@ use deltalake::datafusion::catalog::Session;
 use deltalake::datafusion::common::runtime::SpawnedTask;
 use deltalake::datafusion::common::tree_node::{Transformed, TreeNode};
 use deltalake::datafusion::common::{Column, JoinType, ScalarValue, TableReference};
-use deltalake::datafusion::datasource::physical_plan::{
-    FileGroup, FileGroupPartitioner, FileScanConfig, FileScanConfigBuilder,
-};
+use deltalake::datafusion::datasource::physical_plan::{FileGroup, FileGroupPartitioner, FileScanConfig, FileScanConfigBuilder};
 use deltalake::datafusion::datasource::source::DataSourceExec;
 use deltalake::datafusion::error::DataFusionError;
 use deltalake::datafusion::execution::memory_pool::FairSpillPool;
@@ -35,9 +33,7 @@ use deltalake::datafusion::logical_expr::{cast as cast_expr, lit, when, Expr, Lo
 use deltalake::datafusion::physical_optimizer::pruning::PruningStatistics;
 use deltalake::datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use deltalake::datafusion::physical_plan::streaming::PartitionStream;
-use deltalake::datafusion::physical_plan::{
-    execute_stream, ExecutionPlan, ExecutionPlanProperties, SendableRecordBatchStream,
-};
+use deltalake::datafusion::physical_plan::{execute_stream, ExecutionPlan, ExecutionPlanProperties, SendableRecordBatchStream};
 use deltalake::datafusion::prelude::{DataFrame, SessionContext};
 use deltalake::delta_datafusion::{DeltaColumn, DeltaSessionContext};
 use deltalake::kernel::transaction::{CommitBuilder, CommitProperties, TransactionError};
@@ -53,10 +49,7 @@ use serde_json::{json, Value};
 use url::Url;
 
 use crate::runtime::threads;
-use crate::store::{
-    before_first_commit, entangled, extends, segments, version_at, CreateOptions, StoredTable,
-    TableScan, TableStore, TableStream,
-};
+use crate::store::{before_first_commit, entangled, extends, segments, version_at, CreateOptions, StoredTable, TableScan, TableStore, TableStream};
 use crate::{Dnf, Error, Result};
 
 /// Options of a [`DeltaStore`]. Build them from their default and set the fields to change,
@@ -120,14 +113,8 @@ fn scan_frame(
     let mut overrides = vec![("datafusion.execution.batch_size", batch_size.to_string())];
     if in_order {
         overrides.extend([
-            (
-                "datafusion.optimizer.repartition_file_scans",
-                "false".into(),
-            ),
-            (
-                "datafusion.optimizer.enable_round_robin_repartition",
-                "false".into(),
-            ),
+            ("datafusion.optimizer.repartition_file_scans", "false".into()),
+            ("datafusion.optimizer.enable_round_robin_repartition", "false".into()),
         ]);
     }
     let ctx = crate::runtime::session_context(&overrides)?;
@@ -140,9 +127,7 @@ fn scan_frame(
             .map(|source| {
                 let value = column(relation, source.name());
                 match stored_schema.field_with_name(source.name()) {
-                    Ok(field) if longs.contains(field.name()) => {
-                        cast_expr(value, field.data_type().clone()).alias(field.name())
-                    }
+                    Ok(field) if longs.contains(field.name()) => cast_expr(value, field.data_type().clone()).alias(field.name()),
                     _ => value,
                 }
             })
@@ -156,10 +141,7 @@ fn scan_frame(
         frame = frame.select(
             columns
                 .iter()
-                .map(|name| {
-                    Expr::Column(Column::new(Some(TableReference::bare(relation)), name))
-                        .alias(name)
-                })
+                .map(|name| Expr::Column(Column::new(Some(TableReference::bare(relation)), name)).alias(name))
                 .collect::<Vec<_>>(),
         )?;
     }
@@ -180,9 +162,7 @@ fn scan_frame(
         .map(|field| {
             let value = Expr::Column(Column::from_name(field.name()));
             match frame.schema().field_with_unqualified_name(field.name()) {
-                Ok(source) if source.data_type() != field.data_type() => {
-                    cast_expr(value, field.data_type().clone()).alias(field.name())
-                }
+                Ok(source) if source.data_type() != field.data_type() => cast_expr(value, field.data_type().clone()).alias(field.name()),
                 _ => value,
             }
         })
@@ -225,9 +205,7 @@ fn commit_err(name: &str, e: DeltaTableError) -> Error {
         DeltaTableError::VersionAlreadyExists(_)
         | DeltaTableError::Transaction {
             source: TransactionError::MaxCommitAttempts(_) | TransactionError::CommitConflict(_),
-        } => Error::Conflict {
-            table: name.to_string(),
-        },
+        } => Error::Conflict { table: name.to_string() },
         e => delta_err(e),
     }
 }
@@ -239,23 +217,15 @@ fn column(relation: &str, name: &str) -> Expr {
 
 /// A Delta session context with `overrides` and `target_partitions` set to [`threads`].
 fn delta_context(overrides: &[(&str, String)]) -> Result<SessionContext> {
-    let mut map = HashMap::from([(
-        "datafusion.execution.target_partitions".to_string(),
-        threads().to_string(),
-    )]);
+    let mut map = HashMap::from([("datafusion.execution.target_partitions".to_string(), threads().to_string())]);
     map.extend(overrides.iter().map(|(k, v)| (k.to_string(), v.clone())));
-    Ok(DeltaSessionContext::new_with_session_overrides(&map)
-        .map_err(delta_err)?
-        .into_inner())
+    Ok(DeltaSessionContext::new_with_session_overrides(&map).map_err(delta_err)?.into_inner())
 }
 
 /// Session state for plain Delta writes, configured like [`delta_context`] except that
 /// rows are not repartitioned, so files hold rows in input order.
 fn delta_session() -> Result<Arc<dyn Session>> {
-    let in_order = [(
-        "datafusion.optimizer.enable_round_robin_repartition",
-        "false".to_string(),
-    )];
+    let in_order = [("datafusion.optimizer.enable_round_robin_repartition", "false".to_string())];
     Ok(Arc::new(delta_context(&in_order)?.state()))
 }
 
@@ -281,11 +251,7 @@ fn compression(name: &str) -> Result<Compression> {
 /// The oldest version of a Delta table whose commit file is still in its log.
 async fn earliest_commit(store: &dyn deltalake::ObjectStore) -> Result<u64> {
     let log = StorePath::from("_delta_log");
-    let files: Vec<_> = store
-        .list(Some(&log))
-        .try_collect()
-        .await
-        .map_err(|e| delta_err(e.into()))?;
+    let files: Vec<_> = store.list(Some(&log)).try_collect().await.map_err(|e| delta_err(e.into()))?;
     files
         .iter()
         .filter_map(|meta| {
@@ -336,10 +302,7 @@ impl fmt::Debug for DeltaStore {
         // Storage options can hold secrets.
         f.debug_struct("DeltaStore")
             .field("location", &self.location)
-            .field(
-                "storage_options",
-                &self.storage_options.keys().collect::<Vec<_>>(),
-            )
+            .field("storage_options", &self.storage_options.keys().collect::<Vec<_>>())
             .finish_non_exhaustive()
     }
 }
@@ -373,9 +336,7 @@ impl DeltaStore {
     pub fn new(base: &str, options: DeltaOptions) -> Result<Self> {
         register_object_stores();
         if options.target_file_size == 0 {
-            return Err(Error::InvalidArgument(
-                "target_file_size must be positive".into(),
-            ));
+            return Err(Error::InvalidArgument("target_file_size must be positive".into()));
         }
         let root = match Url::parse(base) {
             // Single-letter schemes are Windows drive letters, not URLs.
@@ -412,9 +373,7 @@ impl DeltaStore {
             root,
             location,
             storage_options: options.storage_options,
-            properties: WriterProperties::builder()
-                .set_compression(compression(&options.compression)?)
-                .build(),
+            properties: WriterProperties::builder().set_compression(compression(&options.compression)?).build(),
             target_file_size: options.target_file_size,
         })
     }
@@ -422,9 +381,9 @@ impl DeltaStore {
     fn table_url(&self, name: &str) -> Result<Url> {
         let mut url = self.root.clone();
         {
-            let mut path = url.path_segments_mut().map_err(|_| {
-                Error::InvalidArgument(format!("{} cannot hold tables", self.location))
-            })?;
+            let mut path = url
+                .path_segments_mut()
+                .map_err(|_| Error::InvalidArgument(format!("{} cannot hold tables", self.location)))?;
             path.pop_if_empty();
             path.extend(segments(name)?);
             path.push("");
@@ -434,17 +393,14 @@ impl DeltaStore {
 
     /// The local directory of `url` when the store is on the local file system.
     fn local(url: &Url) -> Option<PathBuf> {
-        (url.scheme() == "file")
-            .then(|| url.to_file_path().ok())
-            .flatten()
+        (url.scheme() == "file").then(|| url.to_file_path().ok()).flatten()
     }
 }
 
 /// The URL of a local lake directory, with symlinks resolved in its existing ancestors so
 /// every path to one directory yields the same URL.
 fn local_root(path: &Path) -> Result<Url> {
-    let invalid =
-        |e: &dyn fmt::Display| Error::InvalidArgument(format!("invalid lake path {path:?}: {e}"));
+    let invalid = |e: &dyn fmt::Display| Error::InvalidArgument(format!("invalid lake path {path:?}: {e}"));
     let absolute = std::path::absolute(path).map_err(|e| invalid(&e))?;
     let (existing, mut path) = absolute
         .ancestors()
@@ -459,12 +415,9 @@ fn local_root(path: &Path) -> Result<Url> {
     }
     // delta-rs decodes percent escapes twice, so `%` would address another directory.
     if path.to_string_lossy().contains('%') {
-        return Err(Error::InvalidArgument(format!(
-            "lake path {path:?} contains '%', which is not supported"
-        )));
+        return Err(Error::InvalidArgument(format!("lake path {path:?} contains '%', which is not supported")));
     }
-    Url::from_directory_path(&path)
-        .map_err(|_| Error::InvalidArgument(format!("invalid lake path {path:?}")))
+    Url::from_directory_path(&path).map_err(|_| Error::InvalidArgument(format!("invalid lake path {path:?}")))
 }
 
 #[async_trait]
@@ -478,17 +431,11 @@ impl TableStore for DeltaStore {
     fn table_location(&self, name: &str) -> Result<String> {
         let url = self.table_url(name)?;
         let location = match Self::local(&url) {
-            Some(path) => local_root(&path)?
-                .to_file_path()
-                .unwrap_or(path)
-                .display()
-                .to_string(),
+            Some(path) => local_root(&path)?.to_file_path().unwrap_or(path).display().to_string(),
             None => url.to_string(),
         };
         // Local directories end in the platform's separator, `\` on Windows.
-        Ok(location
-            .trim_end_matches(std::path::is_separator)
-            .to_string())
+        Ok(location.trim_end_matches(std::path::is_separator).to_string())
     }
 
     async fn open(&self, name: &str) -> Result<Option<Box<dyn StoredTable>>> {
@@ -521,14 +468,11 @@ impl TableStore for DeltaStore {
     async fn create(&self, name: &str, batch: RecordBatch, options: &CreateOptions) -> Result<()> {
         let url = self.table_url(name)?;
         if let Some(path) = Self::local(&url) {
-            std::fs::create_dir_all(&path).map_err(|e| {
-                Error::InvalidArgument(format!("cannot create {}: {e}", path.display()))
-            })?;
+            std::fs::create_dir_all(&path).map_err(|e| Error::InvalidArgument(format!("cannot create {}: {e}", path.display())))?;
         }
-        let table =
-            DeltaTable::try_from_url_with_storage_options(url, self.storage_options.clone())
-                .await
-                .map_err(delta_err)?;
+        let table = DeltaTable::try_from_url_with_storage_options(url, self.storage_options.clone())
+            .await
+            .map_err(delta_err)?;
         let (batch, description) = with_longs(as_view_types(batch)?)?;
         let mut write = table
             .write(vec![batch])
@@ -540,10 +484,7 @@ impl TableStore for DeltaStore {
             write = write.with_description(description);
         }
         if !options.stats_columns.is_empty() {
-            write = write.with_configuration([(
-                "delta.dataSkippingStatsColumns",
-                Some(options.stats_columns.join(",")),
-            )]);
+            write = write.with_configuration([("delta.dataSkippingStatsColumns", Some(options.stats_columns.join(",")))]);
         }
         write.await.map_err(delta_err)?;
         Ok(())
@@ -562,20 +503,14 @@ fn as_view_types(batch: RecordBatch) -> Result<RecordBatch> {
         match t {
             DataType::Utf8 | DataType::LargeUtf8 => DataType::Utf8View,
             DataType::Binary | DataType::LargeBinary => DataType::BinaryView,
-            DataType::List(item) | DataType::LargeList(item) => {
-                DataType::LargeList(Arc::new(field(item)))
-            }
+            DataType::List(item) | DataType::LargeList(item) => DataType::LargeList(Arc::new(field(item))),
             DataType::FixedSizeList(item, n) => DataType::FixedSizeList(Arc::new(field(item)), *n),
             DataType::Struct(fields) => DataType::Struct(fields.iter().map(|f| field(f)).collect()),
             other => other.clone(),
         }
     }
     let schema = batch.schema();
-    if schema
-        .fields()
-        .iter()
-        .all(|f| view(f.data_type()) == *f.data_type())
-    {
+    if schema.fields().iter().all(|f| view(f.data_type()) == *f.data_type()) {
         return Ok(batch);
     }
     let mut fields = Vec::with_capacity(batch.num_columns());
@@ -674,9 +609,7 @@ fn cast_to_longs(batch: RecordBatch, long: impl Fn(&Field) -> bool) -> Result<Re
     let mut columns = Vec::with_capacity(batch.num_columns());
     for (field, column) in schema.fields().iter().zip(batch.columns()) {
         if long(field) {
-            fields.push(Arc::new(
-                field.as_ref().clone().with_data_type(DataType::Int64),
-            ));
+            fields.push(Arc::new(field.as_ref().clone().with_data_type(DataType::Int64)));
             columns.push(cast(column, &DataType::Int64)?);
         } else {
             fields.push(field.clone());
@@ -739,11 +672,7 @@ impl DeltaStored {
             return Ok(batch);
         }
         let schema = batch.schema();
-        for field in schema
-            .fields()
-            .iter()
-            .filter(|f| self.longs.contains(f.name()))
-        {
+        for field in schema.fields().iter().filter(|f| self.longs.contains(f.name())) {
             let stored = self.schema.field_with_name(field.name())?.data_type();
             if field.data_type() != stored {
                 return Err(Error::InvalidArgument(format!(
@@ -767,25 +696,18 @@ impl DeltaStored {
             let field = fields
                 .iter_mut()
                 .find(|f| f.name == column)
-                .ok_or_else(|| {
-                    Error::InvalidArgument(format!("table {name} has no column {column:?}"))
-                })?;
+                .ok_or_else(|| Error::InvalidArgument(format!("table {name} has no column {column:?}")))?;
             for (key, value) in metadata {
                 if key.starts_with("delta.") {
                     return Err(delta_err(DeltaTableError::Generic(
-                        "Not allowed to modify protected metadata e.g. `delta.columnMapping.id`"
-                            .into(),
+                        "Not allowed to modify protected metadata e.g. `delta.columnMapping.id`".into(),
                     )));
                 }
                 field.metadata.insert(key, MetadataValue::String(value));
             }
         }
         let schema = StructType::try_new(fields).map_err(|e| delta_err(e.into()))?;
-        let metadata = snapshot
-            .metadata()
-            .clone()
-            .with_schema(&schema)
-            .map_err(|e| delta_err(e.into()))?;
+        let metadata = snapshot.metadata().clone().with_schema(&schema).map_err(|e| delta_err(e.into()))?;
         let operation = DeltaOperation::UpdateFieldMetadata {
             fields: schema.fields().cloned().collect(),
         };
@@ -805,10 +727,7 @@ impl DeltaStored {
     fn ranks(&self, order: &[String]) -> Result<Option<HashMap<StorePath, usize>>> {
         let snapshot = self.table.snapshot().map_err(delta_err)?;
         let files = snapshot.log_data();
-        if files
-            .iter()
-            .any(|file| file.deletion_vector_descriptor().is_some())
-        {
+        if files.iter().any(|file| file.deletion_vector_descriptor().is_some()) {
             return Ok(None);
         }
         let bounds = |key: &String| {
@@ -824,24 +743,16 @@ impl DeltaStored {
         let bounds: Vec<SortColumn> = std::iter::once(first)
             .chain(order[1..].iter().filter_map(bounds))
             .flatten()
-            .map(|values| SortColumn {
-                values,
-                options: None,
-            })
+            .map(|values| SortColumn { values, options: None })
             .collect();
         let Ok(order) = lexsort_to_indices(&bounds, None) else {
             return Ok(None);
         };
         // delta-rs names a scanned file by its object store path from the store's root.
-        let root = StorePath::from_url_path(self.table.table_url().path())
-            .map_err(|e| Error::Store(Box::new(e)))?;
+        let root = StorePath::from_url_path(self.table.table_url().path()).map_err(|e| Error::Store(Box::new(e)))?;
         let paths: Vec<StorePath> = files
             .iter()
-            .map(|file| {
-                root.parts()
-                    .chain(file.object_store_path().parts())
-                    .collect()
-            })
+            .map(|file| root.parts().chain(file.object_store_path().parts()).collect())
             .collect();
         Ok(Some(
             order
@@ -859,17 +770,10 @@ impl DeltaStored {
     /// `source`: the range of `source`, widened until every file whose statistics on `key`
     /// meet the range lies inside it, so that no file is rewritten in part. `None` when a
     /// file has a deletion vector or no statistics on `key`, or `source` has a null `key`.
-    fn merged_range(
-        &self,
-        source: &RecordBatch,
-        key: &str,
-    ) -> Result<Option<(ScalarValue, ScalarValue)>> {
+    fn merged_range(&self, source: &RecordBatch, key: &str) -> Result<Option<(ScalarValue, ScalarValue)>> {
         let snapshot = self.table.snapshot().map_err(delta_err)?;
         let files = snapshot.log_data();
-        if files
-            .iter()
-            .any(|file| file.deletion_vector_descriptor().is_some())
-        {
+        if files.iter().any(|file| file.deletion_vector_descriptor().is_some()) {
             return Ok(None);
         }
         let column = Column::from_name(key);
@@ -936,28 +840,13 @@ impl DeltaStored {
         (lo, hi): (ScalarValue, ScalarValue),
     ) -> Result<()> {
         let plain = |name: &str| Expr::Column(Column::new_unqualified(name));
-        let in_range = plain(&keys[0])
-            .gt_eq(lit(lo))
-            .and(plain(&keys[0]).lt_eq(lit(hi)));
+        let in_range = plain(&keys[0]).gt_eq(lit(lo)).and(plain(&keys[0]).lt_eq(lit(hi)));
         // Scans keep plain string and binary types, as the Delta MERGE does.
-        let ctx = delta_context(&[(
-            "datafusion.execution.parquet.schema_force_view_types",
-            "false".to_string(),
-        )])?;
-        let target = ctx
-            .read_table(self.table.table_provider().await?)?
-            .filter(in_range.clone())?;
+        let ctx = delta_context(&[("datafusion.execution.parquet.schema_force_view_types", "false".to_string())])?;
+        let target = ctx.read_table(self.table.table_provider().await?)?.filter(in_range.clone())?;
         let schema = target.schema().inner().clone();
-        let source_fields: HashSet<String> = source
-            .schema()
-            .fields()
-            .iter()
-            .map(|f| f.name().clone())
-            .collect();
-        let on: Vec<Expr> = keys
-            .iter()
-            .map(|k| column("target", k).eq(column("source", k)))
-            .collect();
+        let source_fields: HashSet<String> = source.schema().fields().iter().map(|f| f.name().clone()).collect();
+        let on: Vec<Expr> = keys.iter().map(|k| column("target", k).eq(column("source", k))).collect();
         // Rows of `source` have a non-null `keys[0]`, and so do rows of the target in range.
         let from_source = column("source", &keys[0]).is_not_null();
         let inserted = column("target", &keys[0]).is_null();
@@ -1005,10 +894,7 @@ impl DeltaStored {
 /// split into partitions that are contiguous in that order, so that the partitions, read one
 /// after another, read the files in order. `None` when `plan` is not a scan of one partition
 /// over one Parquet file scan, or reads a file that `ranks` does not rank.
-fn in_key_order(
-    plan: Arc<dyn ExecutionPlan>,
-    ranks: &HashMap<StorePath, usize>,
-) -> Result<Option<Arc<dyn ExecutionPlan>>> {
+fn in_key_order(plan: Arc<dyn ExecutionPlan>, ranks: &HashMap<StorePath, usize>) -> Result<Option<Arc<dyn ExecutionPlan>>> {
     if plan.output_partitioning().partition_count() != 1 {
         return Ok(None);
     }
@@ -1048,9 +934,7 @@ fn in_key_order(
                 .with_file_groups(groups)
                 .with_preserve_order(true)
                 .build();
-            Ok(Transformed::yes(
-                DataSourceExec::from_data_source(config) as Arc<dyn ExecutionPlan>
-            ))
+            Ok(Transformed::yes(DataSourceExec::from_data_source(config) as Arc<dyn ExecutionPlan>))
         })?
         .data;
     let rewritten = scans == 1 && plan.output_partitioning().partition_count() == partitions;
@@ -1061,16 +945,8 @@ fn in_key_order(
 /// order, with the types and nullable fields of `schema`. Planned as a sort, the rows would
 /// reach the writer in their old order: a sort under a write that requires no order is
 /// dropped. With a `budget`, the sort spills to disk beyond that many bytes.
-async fn in_order(
-    ctx: &SessionContext,
-    frame: DataFrame,
-    schema: &Schema,
-    budget: Option<usize>,
-) -> Result<LogicalPlan> {
-    let fields = schema
-        .fields()
-        .iter()
-        .map(|f| f.as_ref().clone().with_nullable(true));
+async fn in_order(ctx: &SessionContext, frame: DataFrame, schema: &Schema, budget: Option<usize>) -> Result<LogicalPlan> {
+    let fields = schema.fields().iter().map(|f| f.as_ref().clone().with_nullable(true));
     let schema = Arc::new(Schema::new(fields.collect::<Vec<_>>()));
     let mut task = frame.task_ctx();
     if let Some(budget) = budget {
@@ -1109,12 +985,7 @@ impl PartitionStream for InOrder {
         let schema = self.schema.clone();
         let stream = match execute_stream(Arc::clone(&self.plan), Arc::clone(&self.task)) {
             Ok(stream) => stream,
-            Err(e) => {
-                return Box::pin(RecordBatchStreamAdapter::new(
-                    schema,
-                    futures::stream::once(async { Err(e) }),
-                ))
-            }
+            Err(e) => return Box::pin(RecordBatchStreamAdapter::new(schema, futures::stream::once(async { Err(e) }))),
         };
         let cast_to = schema.clone();
         let batches = stream.map(move |batch| {
@@ -1138,19 +1009,14 @@ fn partitions_in_order(plan: Arc<dyn ExecutionPlan>, task: Arc<TaskContext>) -> 
     let partitions = futures::stream::iter(0..count)
         .map(move |partition| {
             let (plan, task) = (Arc::clone(&plan), Arc::clone(&task));
-            SpawnedTask::spawn(async move {
-                plan.execute(partition, task)?.try_collect::<Vec<_>>().await
-            })
-            .join_unwind()
+            SpawnedTask::spawn(async move { plan.execute(partition, task)?.try_collect::<Vec<_>>().await }).join_unwind()
         })
         .buffered(threads());
     Box::pin(partitions.flat_map(|partition| {
         let batches = match partition {
             Ok(Ok(batches)) => batches.into_iter().map(Ok).collect(),
             Ok(Err(e)) => vec![Err(Error::from(e))],
-            Err(e) => vec![Err(Error::DataFusion(DataFusionError::External(Box::new(
-                e,
-            ))))],
+            Err(e) => vec![Err(Error::DataFusion(DataFusionError::External(Box::new(e))))],
         };
         futures::stream::iter(batches)
     }))
@@ -1162,12 +1028,7 @@ impl StoredTable for DeltaStored {
         self.schema.clone()
     }
 
-    async fn scan(
-        &self,
-        columns: Option<&[String]>,
-        dnf: &Dnf,
-        batch_size: usize,
-    ) -> Result<TableScan> {
+    async fn scan(&self, columns: Option<&[String]>, dnf: &Dnf, batch_size: usize) -> Result<TableScan> {
         let (frame, schema) = scan_frame(
             self.table.table_provider().await?,
             self.schema(),
@@ -1177,10 +1038,7 @@ impl StoredTable for DeltaStored {
             batch_size,
             false,
         )?;
-        let stream = frame
-            .execute_stream()
-            .await?
-            .map(|batch| batch.map_err(Error::from));
+        let stream = frame.execute_stream().await?.map(|batch| batch.map_err(Error::from));
         Ok(TableScan {
             schema,
             stream: Box::pin(stream),
@@ -1193,13 +1051,7 @@ impl StoredTable for DeltaStored {
     /// come out in order when each file holds its rows in order and the files' key ranges do
     /// not overlap, as appends of rows in key order leave them. Tables with deletion vectors,
     /// or files without statistics on that column, are scanned as [`StoredTable::scan`] does.
-    async fn scan_ordered(
-        &self,
-        columns: Option<&[String]>,
-        dnf: &Dnf,
-        batch_size: usize,
-        order: &[String],
-    ) -> Result<TableScan> {
+    async fn scan_ordered(&self, columns: Option<&[String]>, dnf: &Dnf, batch_size: usize, order: &[String]) -> Result<TableScan> {
         let Some(ranks) = self.ranks(order)? else {
             FALLBACKS.fetch_add(1, AtomicOrdering::Relaxed);
             return self.scan(columns, dnf, batch_size).await;
@@ -1228,19 +1080,10 @@ impl StoredTable for DeltaStored {
     /// Overwrites the table with its rows sorted by `order` in one commit. The rows stream
     /// from the scan through a sort into the writer, and the table keeps its schema and
     /// properties. With a `budget`, the sort spills to disk beyond that many bytes.
-    async fn rewrite_ordered(
-        self: Box<Self>,
-        order: &[String],
-        budget: Option<usize>,
-    ) -> Result<bool> {
+    async fn rewrite_ordered(self: Box<Self>, order: &[String], budget: Option<usize>) -> Result<bool> {
         // Under a budget the rows are sorted in one stream, in batches of an eighth of it at
         // most, as reads under a memory limit sort.
-        let row_bytes: usize = self
-            .schema
-            .fields()
-            .iter()
-            .map(|f| f.data_type().primitive_width().unwrap_or(32))
-            .sum();
+        let row_bytes: usize = self.schema.fields().iter().map(|f| f.data_type().primitive_width().unwrap_or(32)).sum();
         let overrides = budget.map_or_else(Vec::new, |budget| {
             let batch = (budget / 8 / row_bytes.max(1)).clamp(1, 8192);
             vec![
@@ -1251,12 +1094,7 @@ impl StoredTable for DeltaStored {
         let ctx = delta_context(&overrides)?;
         let target = ctx.read_table(self.table.table_provider().await?)?;
         let schema = target.schema().inner().clone();
-        let sorted = target.sort(
-            order
-                .iter()
-                .map(|k| Expr::Column(Column::new_unqualified(k)).sort(true, true))
-                .collect(),
-        )?;
+        let sorted = target.sort(order.iter().map(|k| Expr::Column(Column::new_unqualified(k)).sort(true, true)).collect())?;
         let rows = in_order(&ctx, sorted, &schema, budget).await?;
         let committing = self.committing();
         self.table
@@ -1304,12 +1142,7 @@ impl StoredTable for DeltaStored {
         Ok(())
     }
 
-    async fn merge(
-        self: Box<Self>,
-        source: RecordBatch,
-        keys: &[String],
-        update: &[String],
-    ) -> Result<()> {
+    async fn merge(self: Box<Self>, source: RecordBatch, keys: &[String], update: &[String]) -> Result<()> {
         let predicate = keys
             .iter()
             .map(|k| column("target", k).eq(column("source", k)))
@@ -1322,10 +1155,7 @@ impl StoredTable for DeltaStored {
         let schema = source.schema();
         // Scans keep plain string and binary types, so merged files record the same Arrow
         // types as files the Python `deltalake` merge writes.
-        let ctx = delta_context(&[(
-            "datafusion.execution.parquet.schema_force_view_types",
-            "false".to_string(),
-        )])?;
+        let ctx = delta_context(&[("datafusion.execution.parquet.schema_force_view_types", "false".to_string())])?;
         let source = ctx.read_batch(source)?;
         let plain = |name: &str| DeltaColumn::from(Column::new_unqualified(name));
         let committing = self.committing();
@@ -1355,18 +1185,11 @@ impl StoredTable for DeltaStored {
         Ok(())
     }
 
-    async fn set_column_metadata(
-        self: Box<Self>,
-        column: &str,
-        metadata: HashMap<String, String>,
-    ) -> Result<Box<dyn StoredTable>> {
-        self.schema.field_with_name(column).map_err(|_| {
-            Error::InvalidArgument(format!("table {} has no column {column:?}", self.name))
-        })?;
-        let metadata = metadata
-            .into_iter()
-            .map(|(k, v)| (k, MetadataValue::String(v)))
-            .collect();
+    async fn set_column_metadata(self: Box<Self>, column: &str, metadata: HashMap<String, String>) -> Result<Box<dyn StoredTable>> {
+        self.schema
+            .field_with_name(column)
+            .map_err(|_| Error::InvalidArgument(format!("table {} has no column {column:?}", self.name)))?;
+        let metadata = metadata.into_iter().map(|(k, v)| (k, MetadataValue::String(v))).collect();
         let committing = self.committing();
         let table = self
             .table
@@ -1385,10 +1208,7 @@ impl StoredTable for DeltaStored {
         }))
     }
 
-    async fn set_columns_metadata(
-        self: Box<Self>,
-        updates: Vec<(String, HashMap<String, String>)>,
-    ) -> Result<()> {
+    async fn set_columns_metadata(self: Box<Self>, updates: Vec<(String, HashMap<String, String>)>) -> Result<()> {
         if updates.is_empty() {
             return Ok(());
         }
@@ -1396,9 +1216,10 @@ impl StoredTable for DeltaStored {
     }
 
     async fn restore(self: Box<Self>, at: i64) -> Result<bool> {
-        let latest = self.table.version().ok_or_else(|| {
-            Error::InvalidArgument(format!("table {} has no versions", self.name))
-        })?;
+        let latest = self
+            .table
+            .version()
+            .ok_or_else(|| Error::InvalidArgument(format!("table {} has no versions", self.name)))?;
         // Delta dates a version by the modification time of its commit file. delta-rs's own
         // lookup can stop at any of several versions with equal times, so search here.
         let store = self.table.object_store();
@@ -1458,11 +1279,7 @@ impl DeltaStored {
                 .read_commit_entry(version)
                 .await
                 .map_err(delta_err)?
-                .ok_or_else(|| {
-                    Error::Store(
-                        format!("table {name} has no log entry for version {version}").into(),
-                    )
-                })?;
+                .ok_or_else(|| Error::Store(format!("table {name} has no log entry for version {version}").into()))?;
             let actions = get_actions(version, &bytes).map_err(delta_err)?;
             let marked = |key: &str| {
                 actions.iter().any(|a| {
@@ -1503,12 +1320,7 @@ impl DeltaStored {
                 Ok::<_, Error>(table)
             }
         };
-        let base_metadata = load(base)
-            .await?
-            .snapshot()
-            .map_err(delta_err)?
-            .metadata()
-            .clone();
+        let base_metadata = load(base).await?.snapshot().map_err(delta_err)?.metadata().clone();
         // Log paths are already percent-decoded; key them as `object_store_path` does.
         let path = |p: &str| StorePath::parse(p).unwrap_or_else(|_| StorePath::from(p));
         // The files the marked commits added and removed, with the version that removed each,
@@ -1565,16 +1377,12 @@ impl DeltaStored {
             return Ok(true);
         }
         let snapshot = self.table.snapshot().map_err(delta_err)?;
-        let current: HashMap<_, _> = snapshot
-            .log_data()
-            .iter()
-            .map(|file| (file.object_store_path(), file))
-            .collect();
+        let current: HashMap<_, _> = snapshot.log_data().iter().map(|file| (file.object_store_path(), file)).collect();
         let mut actions = vec![];
         for file in &added {
-            let file = current.get(file).ok_or_else(|| {
-                Error::Store(format!("table {name} has lost file {file} this write added").into())
-            })?;
+            let file = current
+                .get(file)
+                .ok_or_else(|| Error::Store(format!("table {name} has lost file {file} this write added").into()))?;
             actions.push(Action::Remove(file.remove_action(true)));
         }
         // Files the marked commits removed, as the version before each such commit held them.
@@ -1621,14 +1429,8 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let store = DeltaStore::new(dir.path().to_str().unwrap(), DeltaOptions::default()).unwrap();
         let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int64, true)]));
-        let batch = |k: i64| {
-            RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(vec![k]))]).unwrap()
-        };
-        let now = || {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-        };
+        let batch = |k: i64| RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(vec![k]))]).unwrap();
+        let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
         let tick = || {
             std::thread::sleep(std::time::Duration::from_millis(20));
             let at = now().as_micros() as i64;
@@ -1637,56 +1439,24 @@ mod tests {
         };
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async {
-            store
-                .create("t", batch(0), &CreateOptions::default())
-                .await
-                .unwrap();
+            store.create("t", batch(0), &CreateOptions::default()).await.unwrap();
             for k in 1..6 {
-                store
-                    .open("t")
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .append(batch(k))
-                    .await
-                    .unwrap();
+                store.open("t").await.unwrap().unwrap().append(batch(k)).await.unwrap();
             }
-            let table =
-                deltalake::open_table(Url::from_directory_path(dir.path().join("t")).unwrap())
-                    .await
-                    .unwrap();
-            deltalake::checkpoints::create_checkpoint(&table, None)
+            let table = deltalake::open_table(Url::from_directory_path(dir.path().join("t")).unwrap())
                 .await
                 .unwrap();
+            deltalake::checkpoints::create_checkpoint(&table, None).await.unwrap();
             for v in 0..5 {
-                std::fs::remove_file(dir.path().join(format!("t/_delta_log/{v:020}.json")))
-                    .unwrap();
+                std::fs::remove_file(dir.path().join(format!("t/_delta_log/{v:020}.json"))).unwrap();
             }
             let cutoff = tick();
-            store
-                .open("t")
-                .await
-                .unwrap()
-                .unwrap()
-                .append(batch(6))
-                .await
-                .unwrap();
+            store.open("t").await.unwrap().unwrap().append(batch(6)).await.unwrap();
             let open = || async { store.open("t").await.unwrap().unwrap() };
             assert!(!open().await.restore(i64::MAX).await.unwrap());
             assert!(open().await.restore(cutoff).await.unwrap());
-            let scan = open()
-                .await
-                .scan(None, &Dnf::default(), 65536)
-                .await
-                .unwrap();
-            let rows: usize = scan
-                .stream
-                .try_collect::<Vec<_>>()
-                .await
-                .unwrap()
-                .iter()
-                .map(RecordBatch::num_rows)
-                .sum();
+            let scan = open().await.scan(None, &Dnf::default(), 65536).await.unwrap();
+            let rows: usize = scan.stream.try_collect::<Vec<_>>().await.unwrap().iter().map(RecordBatch::num_rows).sum();
             assert_eq!(rows, 6);
             assert!(open().await.restore(0).await.is_err());
         });
@@ -1703,10 +1473,7 @@ mod tests {
             Field::new("v", DataType::Int64, true),
         ]));
         let batch = |k: &[i64], v: i64| {
-            let columns: Vec<ArrayRef> = vec![
-                Arc::new(Int64Array::from(k.to_vec())),
-                Arc::new(Int64Array::from(vec![v; k.len()])),
-            ];
+            let columns: Vec<ArrayRef> = vec![Arc::new(Int64Array::from(k.to_vec())), Arc::new(Int64Array::from(vec![v; k.len()]))];
             RecordBatch::try_new(schema.clone(), columns).unwrap()
         };
         let (keys, update) = (["k".to_string()], ["v".to_string()]);
@@ -1719,27 +1486,17 @@ mod tests {
                 table
             };
             let rows = || async {
-                let scan = open()
-                    .await
-                    .scan(None, &Dnf::default(), 1024)
-                    .await
-                    .unwrap();
+                let scan = open().await.scan(None, &Dnf::default(), 1024).await.unwrap();
                 let batches: Vec<RecordBatch> = scan.stream.try_collect().await.unwrap();
                 let column = |b: &RecordBatch, i| {
                     let array = b.column(i).as_any().downcast_ref::<Int64Array>().unwrap();
                     array.values().to_vec()
                 };
-                let mut rows: Vec<(i64, i64)> = batches
-                    .iter()
-                    .flat_map(|b| column(b, 0).into_iter().zip(column(b, 1)))
-                    .collect();
+                let mut rows: Vec<(i64, i64)> = batches.iter().flat_map(|b| column(b, 0).into_iter().zip(column(b, 1))).collect();
                 rows.sort();
                 rows
             };
-            store
-                .create("t", batch(&[0], 0), &CreateOptions::default())
-                .await
-                .unwrap();
+            store.create("t", batch(&[0], 0), &CreateOptions::default()).await.unwrap();
 
             // Only the write's commits follow the read, so the table is restored.
             tagged("a").await.append(batch(&[1], 0)).await.unwrap();
@@ -1754,10 +1511,7 @@ mod tests {
             // the write rewrote is restored.
             open().await.append(batch(&[2], 0)).await.unwrap();
             let merging = tagged("b").await;
-            merging
-                .merge(batch(&[0, 3], 1), &keys, &update)
-                .await
-                .unwrap();
+            merging.merge(batch(&[0, 3], 1), &keys, &update).await.unwrap();
             // Annotating several columns is one commit.
             let annotating = tagged("b").await;
             let before = annotating.version();
@@ -1771,20 +1525,12 @@ mod tests {
             assert!(open().await.revert("b", 2).await.unwrap());
             assert_eq!(rows().await, [(0, 0), (2, 0), (4, 0)]);
             let reverted = open().await;
-            assert!(reverted
-                .schema()
-                .fields()
-                .iter()
-                .all(|f| f.metadata().is_empty()));
+            assert!(reverted.schema().fields().iter().all(|f| f.metadata().is_empty()));
 
             // Another writer rewrote the write's rows, so it cannot be undone alone.
             let read = reverted.version().unwrap();
             tagged("c").await.append(batch(&[5], 0)).await.unwrap();
-            open()
-                .await
-                .merge(batch(&[5], 2), &keys, &update)
-                .await
-                .unwrap();
+            open().await.merge(batch(&[5], 2), &keys, &update).await.unwrap();
             let err = open().await.revert("c", read).await.unwrap_err();
             let expected = format!("version {} of table t", read + 2);
             assert!(err.to_string().contains(&expected), "{err}");
@@ -1797,8 +1543,7 @@ mod tests {
         use deltalake::arrow::array::{Float64Array, Int64Array};
 
         let dir = tempfile::TempDir::new().unwrap();
-        let mut store =
-            DeltaStore::new(dir.path().to_str().unwrap(), DeltaOptions::default()).unwrap();
+        let mut store = DeltaStore::new(dir.path().to_str().unwrap(), DeltaOptions::default()).unwrap();
         // Uncompressed files of several row groups, large enough for the scan to split them.
         store.properties = WriterProperties::builder()
             .set_compression(Compression::UNCOMPRESSED)
@@ -1817,30 +1562,17 @@ mod tests {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async {
             // Committed out of key order.
-            store
-                .create("t", batch(2 * n..3 * n), &CreateOptions::default())
-                .await
-                .unwrap();
+            store.create("t", batch(2 * n..3 * n), &CreateOptions::default()).await.unwrap();
             for keys in [0..n, n..2 * n] {
                 let table = store.open("t").await.unwrap().unwrap();
                 table.append(batch(keys)).await.unwrap();
             }
             let table = store.open("t").await.unwrap().unwrap();
-            let scan = table
-                .scan_ordered(None, &Dnf::default(), 8192, &["k".into()])
-                .await
-                .unwrap();
+            let scan = table.scan_ordered(None, &Dnf::default(), 8192, &["k".into()]).await.unwrap();
             let batches: Vec<RecordBatch> = scan.stream.try_collect().await.unwrap();
             let keys: Vec<i64> = batches
                 .iter()
-                .flat_map(|b| {
-                    b.column(0)
-                        .as_any()
-                        .downcast_ref::<Int64Array>()
-                        .unwrap()
-                        .values()
-                        .to_vec()
-                })
+                .flat_map(|b| b.column(0).as_any().downcast_ref::<Int64Array>().unwrap().values().to_vec())
                 .collect();
             assert_eq!(keys, (0..3 * n).collect::<Vec<_>>());
         });
@@ -1848,11 +1580,7 @@ mod tests {
 
     /// Table `name` of `store`, as [`TableStore::open`] opens it.
     async fn stored(store: &DeltaStore, name: &str) -> DeltaStored {
-        let table = DeltaTableBuilder::from_url(store.table_url(name).unwrap())
-            .unwrap()
-            .load()
-            .await
-            .unwrap();
+        let table = DeltaTableBuilder::from_url(store.table_url(name).unwrap()).unwrap().load().await.unwrap();
         let (schema, longs) = table_schema(&table).unwrap();
         DeltaStored {
             name: name.into(),
@@ -1883,9 +1611,7 @@ mod tests {
             Field::new("sym", DataType::Utf8, true),
         ]));
         let frame = |days: std::ops::Range<i64>, scale: f64| {
-            let (ts, sym): (Vec<i64>, Vec<&str>) = days
-                .flat_map(|d| symbols.iter().map(move |s| (d, s.as_str())))
-                .unzip();
+            let (ts, sym): (Vec<i64>, Vec<&str>) = days.flat_map(|d| symbols.iter().map(move |s| (d, s.as_str()))).unzip();
             let f = Float64Array::from_iter_values(ts.iter().map(|&d| d as f64 * scale));
             let sym = StringArray::from(sym);
             let mut fields = index.fields().to_vec();
@@ -1943,11 +1669,7 @@ mod tests {
                     options: None,
                 });
                 let order = lexsort_to_indices(&columns.collect::<Vec<_>>(), None).unwrap();
-                let sorted = order
-                    .values()
-                    .iter()
-                    .enumerate()
-                    .all(|(i, &j)| i == j as usize);
+                let sorted = order.values().iter().enumerate().all(|(i, &j)| i == j as usize);
                 assert!(sorted, "{name}: {} rows out of key order", rows.num_rows());
                 assert_eq!(rows.num_rows(), 2400 * symbols.len(), "{name}");
             }
@@ -1967,24 +1689,16 @@ mod tests {
         let n = 300_000;
         // Keys in a scrambled order: a multiple of a number coprime to `n`, modulo `n`.
         let keys = Int64Array::from_iter_values((0..n).map(|i| i * 7919 % n));
-        let batch =
-            RecordBatch::try_new(schema.clone(), vec![Arc::new(keys.clone()), Arc::new(keys)])
-                .unwrap();
+        let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(keys.clone()), Arc::new(keys)]).unwrap();
         let order = ["k".to_string()];
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async {
-            store
-                .create("t", batch, &CreateOptions::default())
-                .await
-                .unwrap();
+            store.create("t", batch, &CreateOptions::default()).await.unwrap();
             // A budget of a few batches makes the sort spill.
             let table = store.open("t").await.unwrap().unwrap();
             assert!(table.rewrite_ordered(&order, Some(1 << 20)).await.unwrap());
             let stored = stored(&store, "t").await;
-            let scan = stored
-                .scan_ordered(None, &Dnf::default(), 8192, &order)
-                .await
-                .unwrap();
+            let scan = stored.scan_ordered(None, &Dnf::default(), 8192, &order).await.unwrap();
             let batches: Vec<RecordBatch> = scan.stream.try_collect().await.unwrap();
             let keys: Vec<i64> = batches
                 .iter()
@@ -2017,17 +1731,11 @@ mod tests {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async {
             for (name, first, second) in [("high", 500..1000, 0..500), ("low", 0..500, 500..1000)] {
-                store
-                    .create(name, batch(first), &CreateOptions::default())
-                    .await
-                    .unwrap();
+                store.create(name, batch(first), &CreateOptions::default()).await.unwrap();
                 let table = store.open(name).await.unwrap().unwrap();
                 table.append(batch(second)).await.unwrap();
                 let stored = stored(&store, name).await;
-                let scan = stored
-                    .scan_ordered(None, &Dnf::default(), 128, &order)
-                    .await
-                    .unwrap();
+                let scan = stored.scan_ordered(None, &Dnf::default(), 128, &order).await.unwrap();
                 let batches: Vec<RecordBatch> = scan.stream.try_collect().await.unwrap();
                 let symbols: Vec<String> = batches
                     .iter()
@@ -2068,10 +1776,7 @@ mod tests {
             let stored = stored(&store, "t").await;
             assert!(stored.ranks(&["k".into()]).unwrap().is_none());
             let ranks = stored.ranks(&["v".into()]).unwrap().unwrap();
-            assert_eq!(
-                ranks.values().copied().collect::<HashSet<_>>(),
-                HashSet::from([0, 1])
-            );
+            assert_eq!(ranks.values().copied().collect::<HashSet<_>>(), HashSet::from([0, 1]));
         });
     }
 
@@ -2084,24 +1789,15 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let store = DeltaStore::new(dir.path().to_str().unwrap(), DeltaOptions::default()).unwrap();
         let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int64, true)]));
-        let batch = |k: i64| {
-            RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(vec![k]))]).unwrap()
-        };
+        let batch = |k: i64| RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(vec![k]))]).unwrap();
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async {
-            store
-                .create("t", batch(1), &CreateOptions::default())
-                .await
-                .unwrap();
+            store.create("t", batch(1), &CreateOptions::default()).await.unwrap();
             for k in 2..=8 {
                 let table = store.open("t").await.unwrap().unwrap();
                 table.append(batch(k)).await.unwrap();
             }
-            let table = DeltaTableBuilder::from_url(store.table_url("t").unwrap())
-                .unwrap()
-                .load()
-                .await
-                .unwrap();
+            let table = DeltaTableBuilder::from_url(store.table_url("t").unwrap()).unwrap().load().await.unwrap();
             let mut files = vec![];
             let window = Dnf(vec![vec![Term {
                 column: "k".into(),
@@ -2110,17 +1806,13 @@ mod tests {
             }]]);
             for dnf in [Dnf::default(), window] {
                 let provider = table.table_provider().await.unwrap();
-                let (frame, _) =
-                    scan_frame(provider, schema.clone(), &[], None, &dnf, 1024, false).unwrap();
+                let (frame, _) = scan_frame(provider, schema.clone(), &[], None, &dnf, 1024, false).unwrap();
                 let plan = frame.create_physical_plan().await.unwrap();
                 let text = displayable(plan.as_ref()).indent(true).to_string();
                 files.push(text.matches(".parquet").count());
             }
             let (all, window) = (files[0], files[1]);
-            assert!(
-                window > 0 && window < all,
-                "window scans {window} files, all scans {all}"
-            );
+            assert!(window > 0 && window < all, "window scans {window} files, all scans {all}");
         });
     }
 
@@ -2143,8 +1835,7 @@ mod tests {
     fn long_columns_read_and_write_as_the_types_0_2_recorded() {
         use crate::{Op, Term};
         use deltalake::arrow::array::{
-            ArrayRef, DurationMicrosecondArray, Float64Array, Int64Array, Time64NanosecondArray,
-            TimestampMicrosecondArray, TimestampMillisecondArray,
+            ArrayRef, DurationMicrosecondArray, Float64Array, Int64Array, Time64NanosecondArray, TimestampMicrosecondArray, TimestampMillisecondArray,
         };
 
         let dir = tempfile::TempDir::new().unwrap();
@@ -2159,15 +1850,9 @@ mod tests {
         let rows = |k: &[i64]| {
             let columns: Vec<ArrayRef> = vec![
                 Arc::new(Int64Array::from(k.to_vec())),
-                Arc::new(TimestampMillisecondArray::from_iter_values(
-                    k.iter().map(|k| k * 1_000),
-                )),
-                Arc::new(DurationMicrosecondArray::from_iter_values(
-                    k.iter().map(|k| k * 10),
-                )),
-                Arc::new(Time64NanosecondArray::from_iter_values(
-                    k.iter().map(|k| k * 100),
-                )),
+                Arc::new(TimestampMillisecondArray::from_iter_values(k.iter().map(|k| k * 1_000))),
+                Arc::new(DurationMicrosecondArray::from_iter_values(k.iter().map(|k| k * 10))),
+                Arc::new(Time64NanosecondArray::from_iter_values(k.iter().map(|k| k * 100))),
                 Arc::new(Float64Array::from_iter_values(k.iter().map(|&k| k as f64))),
             ];
             RecordBatch::try_new(schema.clone(), columns).unwrap()
@@ -2219,28 +1904,16 @@ mod tests {
                 let rows = sorted_rows(open().await.as_ref(), &dnf).await?;
                 Ok::<_, Error>(rows.columns().to_vec())
             };
-            assert_eq!(
-                read(Dnf::default()).await.unwrap(),
-                rows(&[1, 2, 3]).columns()
-            );
+            assert_eq!(read(Dnf::default()).await.unwrap(), rows(&[1, 2, 3]).columns());
             // Predicates compare literals cast exactly to the recorded types.
             let after: ArrayRef = Arc::new(TimestampMillisecondArray::from(vec![1_000]));
             let micros = |us| Arc::new(TimestampMicrosecondArray::from(vec![us])) as ArrayRef;
             let duration: ArrayRef = Arc::new(DurationMicrosecondArray::from(vec![20]));
-            assert_eq!(
-                read(term("ms", Op::Gt, after)).await.unwrap(),
-                rows(&[2, 3]).columns()
-            );
-            assert_eq!(
-                read(term("ms", Op::LtEq, micros(2_000_000))).await.unwrap(),
-                rows(&[1, 2]).columns()
-            );
+            assert_eq!(read(term("ms", Op::Gt, after)).await.unwrap(), rows(&[2, 3]).columns());
+            assert_eq!(read(term("ms", Op::LtEq, micros(2_000_000))).await.unwrap(), rows(&[1, 2]).columns());
             let inexact = read(term("ms", Op::LtEq, micros(2_000_001))).await;
             assert!(matches!(inexact, Err(Error::InvalidPredicate(_))));
-            assert_eq!(
-                read(term("dur", Op::Eq, duration)).await.unwrap(),
-                rows(&[2]).columns()
-            );
+            assert_eq!(read(term("dur", Op::Eq, duration)).await.unwrap(), rows(&[2]).columns());
 
             // Writes store longs, as 0.2 did.
             open().await.append(rows(&[4])).await.unwrap();
@@ -2264,53 +1937,22 @@ mod tests {
                     None,
                 ])),
                 Arc::new(DurationMicrosecondArray::from(vec![10, 99, 30, 40, 50])),
-                Arc::new(Time64NanosecondArray::from(vec![
-                    Some(100),
-                    Some(200),
-                    Some(300),
-                    Some(400),
-                    None,
-                ])),
-                Arc::new(Float64Array::from(vec![
-                    Some(1.0),
-                    Some(2.0),
-                    Some(3.0),
-                    Some(4.0),
-                    None,
-                ])),
+                Arc::new(Time64NanosecondArray::from(vec![Some(100), Some(200), Some(300), Some(400), None])),
+                Arc::new(Float64Array::from(vec![Some(1.0), Some(2.0), Some(3.0), Some(4.0), None])),
             ];
             assert_eq!(read(Dnf::default()).await.unwrap(), expected);
-            let latest = DeltaTableBuilder::from_url(url)
-                .unwrap()
-                .load()
-                .await
-                .unwrap();
+            let latest = DeltaTableBuilder::from_url(url).unwrap().load().await.unwrap();
             assert_eq!(table_schema(&latest).unwrap().1, ["ms", "dur", "t"]);
 
             // Values of another type are not reinterpreted.
             let mut columns = rows(&[6]).columns().to_vec();
-            columns[1] = cast(
-                &columns[1],
-                &DataType::Timestamp(TimeUnit::Microsecond, None),
-            )
-            .unwrap();
-            let micro = RecordBatch::try_from_iter(
-                schema
-                    .fields()
-                    .iter()
-                    .map(|f| f.name().clone())
-                    .zip(columns),
-            )
-            .unwrap();
+            columns[1] = cast(&columns[1], &DataType::Timestamp(TimeUnit::Microsecond, None)).unwrap();
+            let micro = RecordBatch::try_from_iter(schema.fields().iter().map(|f| f.name().clone()).zip(columns)).unwrap();
             let error = open().await.append(micro).await.unwrap_err();
             assert!(matches!(error, Error::InvalidArgument(_)), "{error}");
 
             let comment = HashMap::from([("comment".to_string(), "x".to_string())]);
-            let annotated = open()
-                .await
-                .set_column_metadata("ms", comment)
-                .await
-                .unwrap();
+            let annotated = open().await.set_column_metadata("ms", comment).await.unwrap();
             assert_eq!(types(annotated.schema()), types(schema.clone()));
         });
     }
@@ -2318,9 +1960,7 @@ mod tests {
     #[test]
     fn a_lake_keeps_the_types_0_2_recorded_through_writes() {
         use crate::{AddOptions, Lake, LakeOptions, OverlapMode};
-        use deltalake::arrow::array::{
-            ArrayRef, DurationMillisecondArray, Float64Array, Int64Array,
-        };
+        use deltalake::arrow::array::{ArrayRef, DurationMillisecondArray, Float64Array, Int64Array};
         use deltalake::arrow::compute::concat_batches;
         use deltalake::arrow::record_batch::RecordBatchReader;
         use deltalake::operations::update_table_metadata::TableMetadataUpdate;
@@ -2347,8 +1987,7 @@ mod tests {
             };
             lake.add(vec![batch], &options).unwrap();
         };
-        let ms =
-            |values: &[i64]| Arc::new(DurationMillisecondArray::from(values.to_vec())) as ArrayRef;
+        let ms = |values: &[i64]| Arc::new(DurationMillisecondArray::from(values.to_vec())) as ArrayRef;
         let floats = |values: &[f64]| Arc::new(Float64Array::from(values.to_vec())) as ArrayRef;
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let table_of_d = || {
@@ -2370,9 +2009,7 @@ mod tests {
             description: Some(RECORDED_D.into()),
         };
         let recording = table_of_d().unwrap().update_table_metadata();
-        runtime
-            .block_on(async { recording.with_update(update).await })
-            .unwrap();
+        runtime.block_on(async { recording.with_update(update).await }).unwrap();
 
         // Appended, padded, merged, copied and consolidated, `d` stays a duration stored as 0.2
         // stored it.
@@ -2386,13 +2023,7 @@ mod tests {
         let schema = stream.schema();
         let batches = stream.collect::<std::result::Result<Vec<_>, _>>().unwrap();
         let read = concat_batches(&schema, &batches).unwrap();
-        let expected = DurationMillisecondArray::from(vec![
-            Some(2_000),
-            None,
-            Some(44),
-            Some(66),
-            Some(8_000),
-        ]);
+        let expected = DurationMillisecondArray::from(vec![Some(2_000), None, Some(44), Some(66), Some(8_000)]);
         assert_eq!(read.column_by_name("d").unwrap().as_ref(), &expected);
     }
 }

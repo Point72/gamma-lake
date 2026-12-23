@@ -119,12 +119,7 @@ impl TableProvider for ScanProvider {
         limit: Option<usize>,
     ) -> DfResult<Arc<dyn ExecutionPlan>> {
         let schema = self.table.schema();
-        let columns = projection.map(|positions| {
-            positions
-                .iter()
-                .map(|&i| schema.field(i).name().clone())
-                .collect::<Vec<_>>()
-        });
+        let columns = projection.map(|positions| positions.iter().map(|&i| schema.field(i).name().clone()).collect::<Vec<_>>());
         let schema = projected(schema, columns.as_deref()).map_err(DataFusionError::from)?;
         let partition = Arc::new(BackendPartition {
             schema: schema.clone(),
@@ -133,14 +128,7 @@ impl TableProvider for ScanProvider {
             dnf: self.dnf.clone(),
             order: self.order.clone(),
         });
-        Ok(Arc::new(StreamingTableExec::try_new(
-            schema,
-            vec![partition],
-            None,
-            [],
-            false,
-            limit,
-        )?))
+        Ok(Arc::new(StreamingTableExec::try_new(schema, vec![partition], None, [], false, limit)?))
     }
 }
 
@@ -165,21 +153,13 @@ impl PartitionStream for BackendPartition {
 
     fn execute(&self, ctx: Arc<TaskContext>) -> SendableRecordBatchStream {
         let schema = self.schema.clone();
-        let (table, columns, dnf, order) = (
-            self.table.clone(),
-            self.columns.clone(),
-            self.dnf.clone(),
-            self.order.clone(),
-        );
+        let (table, columns, dnf, order) = (self.table.clone(), self.columns.clone(), self.dnf.clone(), self.order.clone());
         let batch_size = ctx.session_config().batch_size();
         let stream = futures::stream::once(async move {
             let scan = checked_scan(table.as_ref(), columns.as_deref(), &dnf, batch_size, &order)
                 .await
                 .map_err(DataFusionError::from)?;
-            Ok::<_, DataFusionError>(
-                scan.stream
-                    .map(|batch| batch.map_err(DataFusionError::from)),
-            )
+            Ok::<_, DataFusionError>(scan.stream.map(|batch| batch.map_err(DataFusionError::from)))
         })
         .try_flatten();
         Box::pin(RecordBatchStreamAdapter::new(schema, stream))
@@ -189,12 +169,7 @@ impl PartitionStream for BackendPartition {
 /// A DataFusion frame over one storage scan, which applies `dnf` and, when `order` names
 /// columns, reads through [`StoredTable::scan_ordered`]. DataFusion is an internal execution
 /// adapter; the storage contract itself remains Arrow-only.
-pub(crate) fn frame(
-    ctx: &SessionContext,
-    table: Arc<dyn StoredTable>,
-    dnf: &Dnf,
-    order: &[String],
-) -> Result<DataFrame> {
+pub(crate) fn frame(ctx: &SessionContext, table: Arc<dyn StoredTable>, dnf: &Dnf, order: &[String]) -> Result<DataFrame> {
     // Rejects predicates the table cannot evaluate now rather than when the scan runs.
     dnf.to_expr(&table.schema(), "t")?;
     Ok(ctx.read_table(Arc::new(ScanProvider {
@@ -223,8 +198,7 @@ mod tests {
         }
 
         async fn scan(&self, _: Option<&[String]>, _: &Dnf, _: usize) -> Result<TableScan> {
-            let batch =
-                RecordBatch::try_from_iter([("id", Arc::new(Float64Array::from(vec![1.0])) as _)])?;
+            let batch = RecordBatch::try_from_iter([("id", Arc::new(Float64Array::from(vec![1.0])) as _)])?;
             Ok(TableScan {
                 schema: self.schema(),
                 stream: Box::pin(futures::stream::iter([Ok(batch)])),
@@ -243,11 +217,7 @@ mod tests {
             unreachable!()
         }
 
-        async fn set_column_metadata(
-            self: Box<Self>,
-            _: &str,
-            _: HashMap<String, String>,
-        ) -> Result<Box<dyn StoredTable>> {
+        async fn set_column_metadata(self: Box<Self>, _: &str, _: HashMap<String, String>) -> Result<Box<dyn StoredTable>> {
             unreachable!()
         }
 
@@ -278,14 +248,7 @@ mod tests {
             ])?;
             table.create("t", batch, &CreateOptions::default()).await?;
             let stored = table.open("t").await?.unwrap();
-            let scan = checked_scan(
-                stored.as_ref(),
-                Some(&["x".into()]),
-                &Dnf::default(),
-                1,
-                &[],
-            )
-            .await?;
+            let scan = checked_scan(stored.as_ref(), Some(&["x".into()]), &Dnf::default(), 1, &[]).await?;
             scan.stream.try_collect::<Vec<_>>().await
         })
         .unwrap();

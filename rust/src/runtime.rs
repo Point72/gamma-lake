@@ -23,8 +23,7 @@ fn parse_threads(value: Option<&str>) -> Option<usize> {
 pub fn threads() -> usize {
     static THREADS: OnceLock<usize> = OnceLock::new();
     *THREADS.get_or_init(|| {
-        parse_threads(std::env::var(THREADS_VAR).ok().as_deref())
-            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
+        parse_threads(std::env::var(THREADS_VAR).ok().as_deref()).unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
     })
 }
 
@@ -45,10 +44,7 @@ pub fn session_context(overrides: &[(&str, String)]) -> Result<SessionContext> {
         .set_bool("datafusion.sql_parser.enable_ident_normalization", false)
         .set_bool("datafusion.execution.parquet.schema_force_view_types", true)
         .set_usize("datafusion.optimizer.hash_join_inlist_pushdown_max_size", 0)
-        .set_usize(
-            "datafusion.optimizer.hash_join_inlist_pushdown_max_distinct_values",
-            0,
-        )
+        .set_usize("datafusion.optimizer.hash_join_inlist_pushdown_max_distinct_values", 0)
         .set_usize("datafusion.execution.target_partitions", threads());
     let options = config.options_mut();
     for (key, value) in overrides {
@@ -102,13 +98,8 @@ pub(crate) fn block_on<F: Future>(future: F) -> Result<F::Output> {
 }
 
 /// Runs the CPU-bound `f` on the blocking pool, holding one of the [`cpu_permits`].
-pub(crate) async fn blocking<T: Send + 'static>(
-    f: impl FnOnce() -> Result<T> + Send + 'static,
-) -> Result<T> {
-    let permit = cpu_permits()
-        .acquire()
-        .await
-        .expect("the CPU permits are never closed");
+pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    let permit = cpu_permits().acquire().await.expect("the CPU permits are never closed");
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         f()
@@ -141,12 +132,7 @@ mod tests {
         assert!(!options.sql_parser.enable_ident_normalization);
         assert!(options.execution.parquet.schema_force_view_types);
         assert_eq!(options.optimizer.hash_join_inlist_pushdown_max_size, 0);
-        assert_eq!(
-            options
-                .optimizer
-                .hash_join_inlist_pushdown_max_distinct_values,
-            0
-        );
+        assert_eq!(options.optimizer.hash_join_inlist_pushdown_max_distinct_values, 0);
         assert!(session_context(&[("datafusion.not.a.key", "1".into())]).is_err());
     }
 }

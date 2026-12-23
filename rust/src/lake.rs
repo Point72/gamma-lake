@@ -167,12 +167,7 @@ impl Join {
             Some(SignalType::Feature | SignalType::Target) => None,
             Some(SignalType::AsOf) => match &feature.feature_params {
                 Some(params) => Some(Join::AsOf(AsOfParams::parse(params)?)),
-                None => {
-                    return Err(Error::InvalidArgument(format!(
-                        "as-of feature {:?} has no feature_params",
-                        feature.name
-                    )))
-                }
+                None => return Err(Error::InvalidArgument(format!("as-of feature {:?} has no feature_params", feature.name))),
             },
             Some(SignalType::Sparse) => Some(Join::Sparse),
             None => {
@@ -236,21 +231,13 @@ impl JoinedTable {
 
 /// The primary sort key column of `batch` and its other sort key columns.
 fn split_keys(batch: &RecordBatch, keys: usize, pk: usize) -> (ArrayRef, Vec<ArrayRef>) {
-    let by = (0..keys)
-        .filter(|&k| k != pk)
-        .map(|k| batch.column(k).clone())
-        .collect();
+    let by = (0..keys).filter(|&k| k != pk).map(|k| batch.column(k).clone()).collect();
     (batch.column(pk).clone(), by)
 }
 
 /// `index` with the feature columns of `tables` appended to every batch, in order. The
 /// lookups run on the blocking pool, several batches at a time, keeping batch order.
-fn with_joined(
-    index: SendableRecordBatchStream,
-    tables: Vec<JoinedTable>,
-    keys: usize,
-    pk: usize,
-) -> Result<SendableRecordBatchStream> {
+fn with_joined(index: SendableRecordBatchStream, tables: Vec<JoinedTable>, keys: usize, pk: usize) -> Result<SendableRecordBatchStream> {
     let mut fields = index.schema().fields().to_vec();
     for table in &tables {
         // Index rows that match no row of the table get nulls.
@@ -277,9 +264,7 @@ fn with_joined(
                         columns.extend(table.columns(&batch, keys, pk)?);
                     }
                     let options = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
-                    Ok(RecordBatch::try_new_with_options(
-                        schema, columns, &options,
-                    )?)
+                    Ok(RecordBatch::try_new_with_options(schema, columns, &options)?)
                 })
                 .await
                 .map_err(|e| DataFusionError::External(Box::new(e)))
@@ -304,9 +289,7 @@ impl ReadInputs {
         let mut sources: HashMap<&str, Source> = HashMap::new();
         for (i, table) in self.tables.iter().enumerate() {
             for (position, name) in table.names.iter().enumerate() {
-                sources
-                    .entry(name.as_str())
-                    .or_insert((i + 1, table.keys + position));
+                sources.entry(name.as_str()).or_insert((i + 1, table.keys + position));
             }
         }
         let features = self.names.iter().map(|name| sources[name.as_str()]);
@@ -325,12 +308,7 @@ impl ReadInputs {
             };
             Field::new(field.name(), field.data_type().clone(), true)
         };
-        Arc::new(Schema::new(
-            self.layout()
-                .into_iter()
-                .map(|(i, c)| field(i, c))
-                .collect::<Vec<_>>(),
-        ))
+        Arc::new(Schema::new(self.layout().into_iter().map(|(i, c)| field(i, c)).collect::<Vec<_>>()))
     }
 }
 
@@ -366,11 +344,7 @@ impl Lake {
             return Err(Error::NotInitialized(store.location().to_string()));
         };
         let index_schema = index.schema();
-        let mut sort_keys: Vec<String> = index_schema
-            .fields()
-            .iter()
-            .map(|f| f.name().clone())
-            .collect();
+        let mut sort_keys: Vec<String> = index_schema.fields().iter().map(|f| f.name().clone()).collect();
         if !sort_keys.contains(&options.primary_sort_key) {
             return Err(Error::InvalidArgument(format!(
                 "primary sort key {:?} is not an index column {sort_keys:?}",
@@ -437,18 +411,13 @@ impl Lake {
     pub fn latest_features(&self) -> Result<BatchStream> {
         block_on(async {
             let ctx = self.context()?;
-            let table = Arc::<dyn StoredTable>::from(
-                self.table(&self.options.feature_metadata_path).await?,
-            );
+            let table = Arc::<dyn StoredTable>::from(self.table(&self.options.feature_metadata_path).await?);
             let df = scan_frame(&ctx, table, &Dnf::default(), &[])?;
             let df = normalize(df)?;
             let schema = df.schema().inner().clone();
             let batch = concat_batches(&schema, &df.collect().await?)?;
             let rows = feature_rows(&batch)?;
-            let mut chosen: Vec<u32> = latest(&rows)
-                .into_values()
-                .map(|i| rows[i].row as u32)
-                .collect();
+            let mut chosen: Vec<u32> = latest(&rows).into_values().map(|i| rows[i].row as u32).collect();
             chosen.sort_unstable();
             let batch = take_record_batch(&batch, &UInt32Array::from(chosen))?;
             let size = self.options.batch_size;
@@ -498,15 +467,8 @@ impl Lake {
     }
 
     /// Asynchronously reads the latest versions of `features` and `targets` as Arrow batches.
-    pub async fn read_async(
-        &self,
-        features: &[&str],
-        targets: &[&str],
-        dnf: &Dnf,
-    ) -> Result<AsyncBatchStream> {
-        let stream = self
-            .stream_selection(Selection::Latest { features, targets }, dnf, false)
-            .await?;
+    pub async fn read_async(&self, features: &[&str], targets: &[&str], dnf: &Dnf) -> Result<AsyncBatchStream> {
+        let stream = self.stream_selection(Selection::Latest { features, targets }, dnf, false).await?;
         Ok(AsyncBatchStream::from_plan(stream))
     }
 
@@ -536,15 +498,8 @@ impl Lake {
         self.read_selection(Selection::Rows(features), dnf)
     }
 
-    pub(crate) async fn read_selected_async(
-        &self,
-        features: &[SelectedFeature],
-        dnf: &Dnf,
-        bounded: bool,
-    ) -> Result<AsyncBatchStream> {
-        let stream = self
-            .stream_selection(Selection::Rows(features), dnf, bounded)
-            .await?;
+    pub(crate) async fn read_selected_async(&self, features: &[SelectedFeature], dnf: &Dnf, bounded: bool) -> Result<AsyncBatchStream> {
+        let stream = self.stream_selection(Selection::Rows(features), dnf, bounded).await?;
         Ok(AsyncBatchStream::from_plan(stream))
     }
 
@@ -559,11 +514,7 @@ impl Lake {
     }
 
     /// The feature metadata rows [`Lake::read`] reads, in output order.
-    pub fn resolve_latest(
-        &self,
-        features: &[&str],
-        targets: &[&str],
-    ) -> Result<Vec<SelectedFeature>> {
+    pub fn resolve_latest(&self, features: &[&str], targets: &[&str]) -> Result<Vec<SelectedFeature>> {
         self.resolve(Selection::Latest { features, targets })
     }
 
@@ -588,12 +539,7 @@ impl Lake {
 
     /// The aligned read of `selection`. When `bounded`, rows of feature tables beyond the
     /// index are not part of the output (see [`zip_aligned`]).
-    pub(crate) async fn stream_selection(
-        &self,
-        selection: Selection<'_>,
-        dnf: &Dnf,
-        bounded: bool,
-    ) -> Result<SendableRecordBatchStream> {
+    pub(crate) async fn stream_selection(&self, selection: Selection<'_>, dnf: &Dnf, bounded: bool) -> Result<SendableRecordBatchStream> {
         let plan = self.read_inputs(selection, dnf).await?;
         let mut layout = plan.layout();
         let keys = self.sort_keys.len();
@@ -614,8 +560,7 @@ impl Lake {
                 let schema = input.frame.schema().inner().clone();
                 let table = concat_batches(&schema, &input.frame.collect().await?)?;
                 let addr = input.addr;
-                let table =
-                    blocking(move || JoinedTable::new(&join, &addr, &table, keys, pk)).await?;
+                let table = blocking(move || JoinedTable::new(&join, &addr, &table, keys, pk)).await?;
                 return Ok::<_, Error>(Prepared::Joined(Box::new(table)));
             }
             Ok(Prepared::Aligned(AlignInput {
@@ -698,11 +643,7 @@ impl Lake {
     /// Errors unless as-of and sparse tables can be matched on the other sort keys. Floats
     /// are not: Polars treats `-0.0` and `0.0` as one key, and these lookups would not.
     fn check_join_keys(&self) -> Result<()> {
-        for key in self
-            .sort_keys
-            .iter()
-            .filter(|k| *k != self.primary_sort_key())
-        {
+        for key in self.sort_keys.iter().filter(|k| *k != self.primary_sort_key()) {
             let data_type = self.index_schema.field_with_name(key)?.data_type();
             if data_type.is_floating() {
                 return Err(Error::UnsupportedInput(format!(
@@ -714,41 +655,28 @@ impl Lake {
     }
 
     async fn read_inputs(&self, selection: Selection<'_>, dnf: &Dnf) -> Result<ReadInputs> {
-        if let Some(c) = dnf
-            .columns()
-            .find(|c| !self.sort_keys.iter().any(|k| k == c))
-        {
+        if let Some(c) = dnf.columns().find(|c| !self.sort_keys.iter().any(|k| k == c)) {
             return Err(Error::InvalidPredicate(format!(
                 "column {c:?} is not a sort key; read() predicates may only reference {:?}",
                 self.sort_keys
             )));
         }
         let ctx = self.context()?;
-        let (selected, index_table) = futures::try_join!(
-            self.select(&ctx, selection),
-            self.table(&self.options.index_path)
-        )?;
+        let (selected, index_table) = futures::try_join!(self.select(&ctx, selection), self.table(&self.options.index_path))?;
 
         // Each feature is read the way its own signal type says: features at one address are
         // read together when they are read the same way, and in separate groups otherwise.
         // A group is keyed by its address and, unless it is read by position, by the signal
         // type and parameters it is joined with.
         type GroupKey<'a> = (&'a str, Option<(&'a str, Option<&'a str>)>);
-        let pk_type = self
-            .index_schema
-            .field_with_name(self.primary_sort_key())?
-            .data_type()
-            .clone();
+        let pk_type = self.index_schema.field_with_name(self.primary_sort_key())?.data_type().clone();
         let mut groups: Vec<(&str, Option<Join>, Vec<&str>)> = vec![];
         let mut group_indices: HashMap<GroupKey, usize> = HashMap::new();
         for feature in &selected {
             let addr = feature.table_addr.as_str();
             let how = match SignalType::parse(&feature.signal_type) {
                 Some(t) if t.dense() => None,
-                _ => Some((
-                    feature.signal_type.as_str(),
-                    feature.feature_params.as_deref(),
-                )),
+                _ => Some((feature.signal_type.as_str(), feature.feature_params.as_deref())),
             };
             if let Some(&index) = group_indices.get(&(addr, how)) {
                 groups[index].2.push(&feature.name);
@@ -765,51 +693,25 @@ impl Lake {
             groups.push((addr, join, vec![&feature.name]));
         }
 
-        let keys = self
-            .sort_keys
-            .iter()
-            .map(|k| column(INDEX, k))
-            .collect::<Vec<_>>();
+        let keys = self.sort_keys.iter().map(|k| column(INDEX, k)).collect::<Vec<_>>();
         // Inputs read by position are scanned in key order where their stores can, so that
         // `ordered_stream` need not sort them. Under a memory limit they are sorted, spilling.
-        let order: &[String] = if self.options.memory_limit.is_none() {
-            &self.sort_keys
-        } else {
-            &[]
-        };
+        let order: &[String] = if self.options.memory_limit.is_none() { &self.sort_keys } else { &[] };
         let index = scan_frame(&ctx, Arc::from(index_table), dnf, order)?;
         let index = normalize(index.alias(INDEX)?.select(keys)?)?;
 
         // Groups of one table read the same version of it.
         let mut seen = HashSet::new();
-        let addrs: Vec<&str> = groups
-            .iter()
-            .map(|(addr, _, _)| *addr)
-            .filter(|addr| seen.insert(*addr))
-            .collect();
+        let addrs: Vec<&str> = groups.iter().map(|(addr, _, _)| *addr).filter(|addr| seen.insert(*addr)).collect();
         let opens: Vec<_> = addrs.iter().map(|addr| self.table(addr)).collect();
-        let opened: Vec<Box<dyn StoredTable>> = futures::stream::iter(opens)
-            .buffered(16)
-            .try_collect()
-            .await?;
-        let opened: HashMap<&str, Arc<dyn StoredTable>> = addrs
-            .into_iter()
-            .zip(opened.into_iter().map(Arc::from))
-            .collect();
+        let opened: Vec<Box<dyn StoredTable>> = futures::stream::iter(opens).buffered(16).try_collect().await?;
+        let opened: HashMap<&str, Arc<dyn StoredTable>> = addrs.into_iter().zip(opened.into_iter().map(Arc::from)).collect();
         let mut tables = vec![];
-        let key_names = self
-            .sort_keys
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>();
+        let key_names = self.sort_keys.iter().map(String::as_str).collect::<Vec<_>>();
         for (addr, join, names) in groups {
             let relation = "t";
             let table = opened[addr].clone();
-            if let Some(missing) = names
-                .iter()
-                .chain(key_names.iter())
-                .find(|n| table.schema().field_with_name(n).is_err())
-            {
+            if let Some(missing) = names.iter().chain(key_names.iter()).find(|n| table.schema().field_with_name(n).is_err()) {
                 return Err(integrity(addr, format!("missing column {missing:?}")));
             }
             let order = if join.is_none() { order } else { &[] };
@@ -823,10 +725,7 @@ impl Lake {
                 normalize(frame.select(projection)?)
             };
             let frame = match &join {
-                Some(Join::AsOf(params)) => scan(
-                    &names,
-                    &params.table_predicate(dnf, self.primary_sort_key(), &pk_type)?,
-                )?,
+                Some(Join::AsOf(params)) => scan(&names, &params.table_predicate(dnf, self.primary_sort_key(), &pk_type)?)?,
                 _ => scan(&names, dnf)?,
             };
             // Joined tables carry no keys; without validation, aligned tables only need them
@@ -852,17 +751,11 @@ impl Lake {
     }
 
     /// The feature metadata rows `selection` reads, in output order.
-    async fn select(
-        &self,
-        ctx: &SessionContext,
-        selection: Selection<'_>,
-    ) -> Result<Vec<SelectedFeature>> {
+    async fn select(&self, ctx: &SessionContext, selection: Selection<'_>) -> Result<Vec<SelectedFeature>> {
         let unique = |names: Vec<&str>| {
             let mut seen = HashSet::new();
             match names.into_iter().find(|n| !seen.insert(*n)) {
-                Some(name) => Err(Error::InvalidArgument(format!(
-                    "feature {name:?} is selected more than once"
-                ))),
+                Some(name) => Err(Error::InvalidArgument(format!("feature {name:?} is selected more than once"))),
                 None => Ok(()),
             }
         };
@@ -870,8 +763,7 @@ impl Lake {
             unique(rows.iter().map(|r| r.name.as_str()).collect())?;
             return Ok(rows.to_vec());
         }
-        let metadata_table =
-            Arc::<dyn StoredTable>::from(self.table(&self.options.feature_metadata_path).await?);
+        let metadata_table = Arc::<dyn StoredTable>::from(self.table(&self.options.feature_metadata_path).await?);
         let metadata = scan_frame(ctx, metadata_table, &Dnf::default(), &[])?;
         let metadata = normalize(metadata)?;
         let schema = metadata.schema().inner().clone();
@@ -884,30 +776,16 @@ impl Lake {
                     .filter(|r| r.signal_type.as_deref() == Some(SignalType::Target.as_str()))
                     .map(|r| r.name.as_str())
                     .collect();
-                let misregistered: Vec<String> = targets
-                    .iter()
-                    .filter(|t| !registered.contains(**t))
-                    .map(|t| t.to_string())
-                    .collect();
+                let misregistered: Vec<String> = targets.iter().filter(|t| !registered.contains(**t)).map(|t| t.to_string()).collect();
                 if !misregistered.is_empty() {
                     return Err(Error::MisregisteredTargets(misregistered));
                 }
                 let mut seen = HashSet::new();
-                let requested: Vec<&str> = features
-                    .iter()
-                    .chain(targets)
-                    .copied()
-                    .filter(|n| seen.insert(*n))
-                    .collect();
+                let requested: Vec<&str> = features.iter().chain(targets).copied().filter(|n| seen.insert(*n)).collect();
                 let best = latest(&rows);
-                let resolved: Vec<&FeatureRow> = requested
-                    .iter()
-                    .filter_map(|name| best.get(*name).map(|&i| &rows[i]))
-                    .collect();
+                let resolved: Vec<&FeatureRow> = requested.iter().filter_map(|name| best.get(*name).map(|&i| &rows[i])).collect();
                 if resolved.is_empty() {
-                    return Err(Error::MissingFeatures(
-                        requested.iter().map(|s| s.to_string()).collect(),
-                    ));
+                    return Err(Error::MissingFeatures(requested.iter().map(|s| s.to_string()).collect()));
                 }
                 resolved
             }
@@ -961,18 +839,12 @@ impl Lake {
     }
 
     pub(crate) fn context(&self) -> Result<SessionContext> {
-        let mut overrides = vec![(
-            "datafusion.execution.batch_size",
-            self.options.batch_size.to_string(),
-        )];
+        let mut overrides = vec![("datafusion.execution.batch_size", self.options.batch_size.to_string())];
         if self.options.memory_limit.is_some() {
             // One sort per scan, so that each scan's share of the limit is one sort's budget,
             // and no repartition buffers drawing on that share.
             overrides.push(("datafusion.optimizer.repartition_sorts", "false".into()));
-            overrides.push((
-                "datafusion.optimizer.enable_round_robin_repartition",
-                "false".into(),
-            ));
+            overrides.push(("datafusion.optimizer.enable_round_robin_repartition", "false".into()));
         }
         crate::runtime::session_context(&overrides)
     }
@@ -992,10 +864,7 @@ impl Lake {
 
     /// The latest version of table `name`, which must exist.
     pub(crate) async fn table(&self, name: &str) -> Result<Box<dyn StoredTable>> {
-        self.store
-            .open(name)
-            .await?
-            .ok_or_else(|| integrity(name, "the table does not exist"))
+        self.store.open(name).await?.ok_or_else(|| integrity(name, "the table does not exist"))
     }
 }
 
@@ -1019,19 +888,12 @@ pub(crate) fn normalize(df: DataFrame) -> Result<DataFrame> {
     Ok(if changed { df.select(exprs)? } else { df })
 }
 
-pub(crate) fn string_column(
-    batch: &arrow::record_batch::RecordBatch,
-    name: &str,
-) -> Result<Vec<Option<String>>> {
+pub(crate) fn string_column(batch: &arrow::record_batch::RecordBatch, name: &str) -> Result<Vec<Option<String>>> {
     let array = batch
         .column_by_name(name)
         .ok_or_else(|| integrity("feature_metadata", format!("missing column {name:?}")))?;
     let array = cast(array, &DataType::Utf8)?;
-    Ok(array
-        .as_string::<i32>()
-        .iter()
-        .map(|v| v.map(str::to_string))
-        .collect())
+    Ok(array.as_string::<i32>().iter().map(|v| v.map(str::to_string)).collect())
 }
 
 pub(crate) fn feature_rows(batch: &arrow::record_batch::RecordBatch) -> Result<Vec<FeatureRow>> {
@@ -1088,30 +950,14 @@ mod tests {
         let strings = |v: Vec<Option<&str>>| Arc::new(StringArray::from(v)) as _;
         let schema = Schema::new(
             ["feature_name", "version", "table_addr", "signal_type"]
-                .map(|n| {
-                    Field::new(
-                        n,
-                        if n == "version" {
-                            DataType::Int64
-                        } else {
-                            DataType::Utf8
-                        },
-                        true,
-                    )
-                })
+                .map(|n| Field::new(n, if n == "version" { DataType::Int64 } else { DataType::Utf8 }, true))
                 .to_vec(),
         );
         let batch = RecordBatch::try_new(
             Arc::new(schema),
             vec![
                 strings(vec![None, Some("a"), Some("a"), Some("b"), Some("b")]),
-                Arc::new(Int64Array::from(vec![
-                    Some(9),
-                    Some(2),
-                    None,
-                    None,
-                    Some(1),
-                ])),
+                Arc::new(Int64Array::from(vec![Some(9), Some(2), None, None, Some(1)])),
                 strings(vec![None; 5]),
                 strings(vec![None; 5]),
             ],
@@ -1128,22 +974,12 @@ mod tests {
     fn joined_features_are_nullable_where_no_row_matches() {
         let column = |name: &str| Field::new(name, DataType::Int64, false);
         let ints = |v: i64| Arc::new(Int64Array::from(vec![v])) as ArrayRef;
-        let table = RecordBatch::try_new(
-            Arc::new(Schema::new(vec![column("k"), column("f")])),
-            vec![ints(1), ints(10)],
-        )
-        .unwrap();
+        let table = RecordBatch::try_new(Arc::new(Schema::new(vec![column("k"), column("f")])), vec![ints(1), ints(10)]).unwrap();
         let joined = JoinedTable::new(&Join::Sparse, "t", &table, 1, 0).unwrap();
-        let index =
-            RecordBatch::try_new(Arc::new(Schema::new(vec![column("k")])), vec![ints(2)]).unwrap();
-        let index = Box::pin(RecordBatchStreamAdapter::new(
-            index.schema(),
-            futures::stream::iter([Ok(index)]),
-        ));
+        let index = RecordBatch::try_new(Arc::new(Schema::new(vec![column("k")])), vec![ints(2)]).unwrap();
+        let index = Box::pin(RecordBatchStreamAdapter::new(index.schema(), futures::stream::iter([Ok(index)])));
         let read = with_joined(index, vec![joined], 1, 0).unwrap();
-        let batches = crate::runtime::block_on(read.try_collect::<Vec<_>>())
-            .unwrap()
-            .unwrap();
+        let batches = crate::runtime::block_on(read.try_collect::<Vec<_>>()).unwrap().unwrap();
         assert!(batches[0].column(1).is_null(0));
     }
 }

@@ -10,10 +10,7 @@ use std::sync::Arc;
 
 use common::open_delta;
 use gamma_lake::arrow::array::{Array, ArrayRef, StringArray};
-use gamma_lake::arrow::compute::{
-    cast, cast_with_options, concat_batches, lexsort_to_indices, take_record_batch, CastOptions,
-    SortColumn,
-};
+use gamma_lake::arrow::compute::{cast, cast_with_options, concat_batches, lexsort_to_indices, take_record_batch, CastOptions, SortColumn};
 use gamma_lake::arrow::datatypes::{DataType, Field, Schema, TimeUnit};
 use gamma_lake::arrow::ipc::reader::FileReader;
 use gamma_lake::arrow::record_batch::RecordBatch;
@@ -28,11 +25,7 @@ fn fixtures() -> PathBuf {
 
 fn queries() -> Vec<Value> {
     let text = std::fs::read_to_string(fixtures().join("queries.json")).expect(MISSING);
-    serde_json::from_str::<Value>(&text)
-        .unwrap()
-        .as_array()
-        .unwrap()
-        .clone()
+    serde_json::from_str::<Value>(&text).unwrap().as_array().unwrap().clone()
 }
 
 fn lake_path(lake: &str) -> PathBuf {
@@ -46,35 +39,21 @@ fn open_with(lake: &str, options: LakeOptions) -> Lake {
 }
 
 fn literals(values: &[Value]) -> ArrayRef {
-    let kind = values
-        .first()
-        .map(|v| v["type"].as_str().unwrap())
-        .unwrap_or("utf8");
+    let kind = values.first().map(|v| v["type"].as_str().unwrap()).unwrap_or("utf8");
     let raw = || values.iter().map(|v| v["value"].clone());
     let strict = CastOptions {
         safe: false,
         ..Default::default()
     };
     let timestamps = |unit| {
-        let strings: ArrayRef = Arc::new(StringArray::from_iter_values(
-            raw().map(|v| v.as_str().unwrap().to_string()),
-        ));
-        cast_with_options(
-            &strings,
-            &DataType::Timestamp(unit, Some("UTC".into())),
-            &strict,
-        )
-        .unwrap()
+        let strings: ArrayRef = Arc::new(StringArray::from_iter_values(raw().map(|v| v.as_str().unwrap().to_string())));
+        cast_with_options(&strings, &DataType::Timestamp(unit, Some("UTC".into())), &strict).unwrap()
     };
     match kind {
         "timestamp_us_utc" => timestamps(TimeUnit::Microsecond),
         "timestamp_ns_utc" => timestamps(TimeUnit::Nanosecond),
-        "utf8" => Arc::new(StringArray::from_iter_values(
-            raw().map(|v| v.as_str().unwrap().to_string()),
-        )),
-        "int64" => Arc::new(gamma_lake::arrow::array::Int64Array::from_iter_values(
-            raw().map(|v| v.as_i64().unwrap()),
-        )),
+        "utf8" => Arc::new(StringArray::from_iter_values(raw().map(|v| v.as_str().unwrap().to_string()))),
+        "int64" => Arc::new(gamma_lake::arrow::array::Int64Array::from_iter_values(raw().map(|v| v.as_i64().unwrap()))),
         "float64" => Arc::new(gamma_lake::arrow::array::Float64Array::from_iter_values(
             raw().map(|v| v.as_f64().unwrap()),
         )),
@@ -115,12 +94,7 @@ fn dnf(value: &Value) -> Dnf {
 }
 
 fn names(value: &Value) -> Vec<String> {
-    value
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap().to_string())
-        .collect()
+    value.as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect()
 }
 
 fn run(lake: &Lake, query: &Value) -> Result<BatchStream, Error> {
@@ -159,15 +133,9 @@ fn plain(batch: &RecordBatch) -> RecordBatch {
 
 fn try_collect(stream: BatchStream) -> Result<RecordBatch, String> {
     let schema = gamma_lake::arrow::record_batch::RecordBatchReader::schema(&stream);
-    let batches = stream
-        .collect::<Result<Vec<RecordBatch>, _>>()
-        .map_err(|e| e.to_string())?;
+    let batches = stream.collect::<Result<Vec<RecordBatch>, _>>().map_err(|e| e.to_string())?;
     for batch in &batches {
-        assert_eq!(
-            batch.schema(),
-            schema,
-            "batch schema differs from stream schema"
-        );
+        assert_eq!(batch.schema(), schema, "batch schema differs from stream schema");
     }
     Ok(plain(&concat_batches(&schema, &batches).unwrap()))
 }
@@ -202,12 +170,7 @@ fn assert_same(name: &str, actual: &RecordBatch, expected: &RecordBatch) {
     assert_eq!(types(actual), types(expected), "{name}: schema");
     assert_eq!(actual.num_rows(), expected.num_rows(), "{name}: row count");
     for (i, (a, e)) in actual.columns().iter().zip(expected.columns()).enumerate() {
-        assert_eq!(
-            a.to_data(),
-            e.to_data(),
-            "{name}: column {}",
-            actual.schema().field(i).name()
-        );
+        assert_eq!(a.to_data(), e.to_data(), "{name}: column {}", actual.schema().field(i).name());
     }
 }
 
@@ -228,8 +191,7 @@ fn queries_match_reference() {
         options.validate = validate;
         options.batch_size = batch_size;
         options.memory_limit = memory_limit;
-        let context =
-            format!("validate {validate}, batch size {batch_size}, memory limit {memory_limit:?}");
+        let context = format!("validate {validate}, batch size {batch_size}, memory limit {memory_limit:?}");
         check_all(&queries, &options, &context);
     }
 }
@@ -277,17 +239,11 @@ fn check_all(queries: &[Value], options: &LakeOptions, context: &str) {
 
 #[test]
 fn memory_limit_too_small_for_a_batch_fails_the_read() {
-    let query = queries()
-        .into_iter()
-        .find(|q| q["name"] == "basic_all")
-        .unwrap();
+    let query = queries().into_iter().find(|q| q["name"] == "basic_all").unwrap();
     let mut options = LakeOptions::default();
     options.memory_limit = Some(1);
     let lake = open_with("basic", options);
-    let error = run(&lake, &query)
-        .map_err(|e| e.to_string())
-        .and_then(try_collect)
-        .unwrap_err();
+    let error = run(&lake, &query).map_err(|e| e.to_string()).and_then(try_collect).unwrap_err();
     assert!(error.contains("Resources exhausted"), "{error}");
 }
 
@@ -295,16 +251,9 @@ fn memory_limit_too_small_for_a_batch_fails_the_read() {
 fn relocated_lake_reads_the_same() {
     let dir = tempfile::tempdir().unwrap();
     copy_dir(&lake_path("basic"), dir.path());
-    let query = queries()
-        .into_iter()
-        .find(|q| q["name"] == "basic_all")
-        .unwrap();
+    let query = queries().into_iter().find(|q| q["name"] == "basic_all").unwrap();
     let lake = open_delta(dir.path().to_str().unwrap(), LakeOptions::default()).unwrap();
-    assert_same(
-        "relocated",
-        &try_collect(run(&lake, &query).unwrap()).unwrap(),
-        &expected("basic_all"),
-    );
+    assert_same("relocated", &try_collect(run(&lake, &query).unwrap()).unwrap(), &expected("basic_all"));
 }
 
 fn copy_dir(from: &Path, to: &Path) {
@@ -325,11 +274,7 @@ fn missing_lake_is_not_initialized() {
     let dir = tempfile::tempdir().unwrap();
     let empty_log = dir.path().join("empty_log");
     std::fs::create_dir_all(empty_log.join("index/_delta_log")).unwrap();
-    for path in [
-        dir.path().to_path_buf(),
-        dir.path().join("absent"),
-        empty_log,
-    ] {
+    for path in [dir.path().to_path_buf(), dir.path().join("absent"), empty_log] {
         let err = open_delta(path.to_str().unwrap(), LakeOptions::default()).unwrap_err();
         assert!(matches!(err, Error::NotInitialized(_)), "{err}");
     }
@@ -355,10 +300,7 @@ fn rejects_unknown_schemes_bad_addresses_and_unknown_primary_key() {
         let mut options = LakeOptions::default();
         options.index_path = index_path.into();
         let err = open_delta(path.to_str().unwrap(), options).unwrap_err();
-        assert!(
-            matches!(err, Error::InvalidArgument(_)),
-            "{index_path}: {err}"
-        );
+        assert!(matches!(err, Error::InvalidArgument(_)), "{index_path}: {err}");
     }
     let mut options = LakeOptions::default();
     options.primary_sort_key = "nope".into();
@@ -371,9 +313,7 @@ fn small_batches_and_stream_outlives_lake() {
     let mut options = LakeOptions::default();
     options.batch_size = 3;
     let lake = open_with("basic", options.clone());
-    let stream = lake
-        .read(&["f1", "f2", "f3", "f4"], &["t1"], &Dnf::default())
-        .unwrap();
+    let stream = lake.read(&["f1", "f2", "f3", "f4"], &["t1"], &Dnf::default()).unwrap();
     drop(lake);
     let batches: Vec<RecordBatch> = stream.map(|b| b.unwrap()).collect();
     assert!(batches.len() > 1);
@@ -383,10 +323,7 @@ fn small_batches_and_stream_outlives_lake() {
     assert_same("small batches", &all, &expected("basic_all"));
 
     let lake = open_with("basic", options);
-    for stream in [
-        lake.latest_features().unwrap(),
-        lake.feature_metadata(&Dnf::default()).unwrap(),
-    ] {
+    for stream in [lake.latest_features().unwrap(), lake.feature_metadata(&Dnf::default()).unwrap()] {
         let sizes: Vec<usize> = stream.map(|b| b.unwrap().num_rows()).collect();
         assert_eq!(sizes.iter().sum::<usize>(), 5);
         assert!(sizes.iter().all(|&n| n <= 3), "{sizes:?}");
