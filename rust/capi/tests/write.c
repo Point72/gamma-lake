@@ -207,8 +207,9 @@ _Static_assert(sizeof(GammaLakeAddOptions) == 56, "GammaLakeAddOptions layout");
 _Static_assert(offsetof(GammaLakeAddOptions, reject_new_index_values) == 32,
                "GammaLakeAddOptions layout");
 _Static_assert(offsetof(GammaLakeAddOptions, annotations) == 40, "GammaLakeAddOptions layout");
-_Static_assert(sizeof(GammaLakeOptions) == 128, "GammaLakeOptions layout");
+_Static_assert(sizeof(GammaLakeOptions) == 136, "GammaLakeOptions layout");
 _Static_assert(offsetof(GammaLakeOptions, lock) == 120, "GammaLakeOptions layout");
+_Static_assert(offsetof(GammaLakeOptions, has_memory_limit) == 128, "GammaLakeOptions layout");
 _Static_assert(sizeof(GammaLakeErrorInfo) == 96, "GammaLakeErrorInfo layout");
 _Static_assert(offsetof(GammaLakeErrorInfo, io_kind) == 32, "GammaLakeErrorInfo layout");
 _Static_assert(offsetof(GammaLakeErrorInfo, lock_error) == 88, "GammaLakeErrorInfo layout");
@@ -302,6 +303,18 @@ static void test_options(void) {
     CHECK(gamma_lake_open_with_options(base, &options, &lake) == GAMMA_LAKE_OK);
     CHECK(gamma_lake_read(lake, features, 1, NULL, 0, NULL, &out) == GAMMA_LAKE_OK);
     CHECK(drain(&out, &nulls) == 5 && nulls == 2 && longest_batch == 2);
+    gamma_lake_close(lake);
+    /* memory_limit 0 is no limit, unless has_memory_limit makes it a limit of 0 bytes. */
+    options.memory_limit = 0;
+    options.has_memory_limit = 1;
+    CHECK(gamma_lake_open_with_options(base, &options, &lake) == GAMMA_LAKE_OK);
+    CHECK(gamma_lake_read(lake, features, 1, NULL, 0, NULL, &out) == GAMMA_LAKE_ERR_ENGINE);
+    CHECK(strstr(gamma_lake_last_error(), "memory") != NULL);
+    gamma_lake_close(lake);
+    options.has_memory_limit = 0;
+    CHECK(gamma_lake_open_with_options(base, &options, &lake) == GAMMA_LAKE_OK);
+    CHECK(gamma_lake_read(lake, features, 1, NULL, 0, NULL, &out) == GAMMA_LAKE_OK);
+    CHECK(drain(&out, &nulls) == 5);
 
     /* Annotations: NULL keeps, a non-NULL empty tag list clears. */
     const char *tags[] = {"raw", "daily"};
