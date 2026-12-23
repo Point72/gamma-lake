@@ -79,10 +79,14 @@ fn values(batch: &RecordBatch) -> Vec<Row> {
 
 #[test]
 fn table_names_are_paths_with_any_characters() {
-    let names = ["x:y", "a?b", "c#d", "sp ace", "nested/dir/t", "./dot", "é"];
+    // Windows file names cannot hold `:` or `?`.
+    let names: Vec<&str> = ["x:y", "a?b", "c#d", "sp ace", "nested/dir/t", "./dot", "é"]
+        .into_iter()
+        .filter(|name| !cfg!(windows) || !name.contains([':', '?']))
+        .collect();
     for (dir, store) in stores() {
         runtime().block_on(async {
-            for name in names {
+            for &name in &names {
                 assert!(store.open(name).await.unwrap().is_none(), "{name}");
                 store
                     .create(name, batch(&[1], &[1.0], &[2.0]), &CreateOptions::default())
@@ -93,7 +97,7 @@ fn table_names_are_paths_with_any_characters() {
                 assert_eq!(rows(table.as_ref()).await.num_rows(), 1, "{name}");
             }
             if store.location().starts_with('/') {
-                for name in names {
+                for &name in &names {
                     assert!(dir.path().join(name).join("_delta_log").is_dir(), "{name}");
                 }
             }
@@ -102,7 +106,7 @@ fn table_names_are_paths_with_any_characters() {
             }
             let err = store
                 .create(
-                    "x:y",
+                    names[0],
                     batch(&[1], &[1.0], &[2.0]),
                     &CreateOptions::default(),
                 )
@@ -311,10 +315,13 @@ fn delta_store_locations_and_secrets() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().canonicalize().unwrap();
     let store = delta_store(path.to_str().unwrap()).unwrap();
-    assert_eq!(store.location(), format!("{}/", path.display()));
     let url = url::Url::from_directory_path(&path).unwrap();
+    // The directory with a trailing separator, without the `\\?\` prefix canonical Windows paths have.
+    let location = url.to_file_path().unwrap().display().to_string();
+    assert!(location.ends_with(std::path::MAIN_SEPARATOR), "{location}");
+    assert_eq!(store.location(), location);
     let store = delta_store(url.as_str()).unwrap();
-    assert_eq!(store.location(), format!("{}/", path.display()));
+    assert_eq!(store.location(), location);
     let err = delta_store(path.join("lake%41").to_str().unwrap()).unwrap_err();
     assert!(
         matches!(err, gamma_lake::Error::InvalidArgument(_)),

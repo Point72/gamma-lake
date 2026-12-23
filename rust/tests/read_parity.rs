@@ -342,9 +342,14 @@ fn rejects_unknown_schemes_bad_addresses_and_unknown_primary_key() {
     assert!(matches!(err, Error::Store(_)), "{err}");
     let err = open_delta("s3://bucket/lake?x=1", LakeOptions::default()).unwrap_err();
     assert!(matches!(err, Error::InvalidArgument(_)), "{err}");
-    // Decodes to a non-UTF-8 path.
+    // Decodes to a non-UTF-8 path: a path to no lake on Unix, and no path at all on Windows, whose
+    // paths are UTF-16.
     let err = open_delta("file:///nonexistent/%FF", LakeOptions::default()).unwrap_err();
-    assert!(matches!(err, Error::NotInitialized(_)), "{err}");
+    if cfg!(windows) {
+        assert!(matches!(err, Error::InvalidArgument(_)), "{err}");
+    } else {
+        assert!(matches!(err, Error::NotInitialized(_)), "{err}");
+    }
     let path = lake_path("basic");
     for index_path in ["../basic/index", "/index", "", "ind%65x"] {
         let mut options = LakeOptions::default();
