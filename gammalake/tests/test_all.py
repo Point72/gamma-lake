@@ -72,7 +72,6 @@ def _build_and_run(tmp_path: Path, source: str, language: str) -> str:
             f"/LIBPATH:{library_dir}",
             f"{library}.dll.lib",
         ]
-        env["PATH"] = library_dir + os.pathsep + env["PATH"]
     else:
         standard = ["-std=c++17"] if language == "c++" else []
         command = [
@@ -87,6 +86,9 @@ def _build_and_run(tmp_path: Path, source: str, language: str) -> str:
             str(executable),
         ]
     run(command, check=True, cwd=tmp_path)
+    if platform == "win32":
+        # Windows finds DLLs on PATH, not through an rpath.
+        env["PATH"] = library_dir + os.pathsep + env["PATH"]
     return run([str(executable)], check=True, capture_output=True, text=True, env=env).stdout
 
 
