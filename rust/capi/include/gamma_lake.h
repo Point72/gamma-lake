@@ -664,9 +664,9 @@ int32_t gamma_lake_read(const struct GammaLake *lake,
                         struct ArrowArrayStream *out);
 
 /**
- * Reads features[i] at version versions[i], for i < n, as gamma_lake_read reads the latest
- * versions. GAMMA_LAKE_ERR_MISSING_FEATURES if any pair has no feature metadata row;
- * GAMMA_LAKE_ERR_INVALID_ARGUMENT if a name appears twice.
+ * Reads each of the n features at the version at the same index of versions, as
+ * gamma_lake_read reads the latest versions. GAMMA_LAKE_ERR_MISSING_FEATURES if any pair has
+ * no feature metadata row; GAMMA_LAKE_ERR_INVALID_ARGUMENT if a name appears twice.
  */
 int32_t gamma_lake_read_versions(const struct GammaLake *lake,
                                  const char *const *features,
@@ -700,9 +700,9 @@ int32_t gamma_lake_annotate(const struct GammaLake *lake,
 int32_t gamma_lake_restore(const struct GammaLake *lake, int64_t at_micros);
 
 /**
- * The comment and tags of each (features[i], table_addrs[i]), i < n, as columns
- * feature_name, table_addr, comment (null when unset) and tags (list of strings, empty when
- * unset), one row per pair in order.
+ * The comment and tags of each of the n features in the table at the same index of
+ * table_addrs, as columns feature_name, table_addr, comment (null when unset) and tags (list
+ * of strings, empty when unset), one row per pair in order.
  */
 int32_t gamma_lake_annotations(const struct GammaLake *lake,
                                const char *const *features,

@@ -1066,9 +1066,9 @@ pub unsafe extern "C" fn gamma_lake_read(
     })
 }
 
-/// Reads features[i] at version versions[i], for i < n, as gamma_lake_read reads the latest
-/// versions. GAMMA_LAKE_ERR_MISSING_FEATURES if any pair has no feature metadata row;
-/// GAMMA_LAKE_ERR_INVALID_ARGUMENT if a name appears twice.
+/// Reads each of the n features at the version at the same index of versions, as
+/// gamma_lake_read reads the latest versions. GAMMA_LAKE_ERR_MISSING_FEATURES if any pair has
+/// no feature metadata row; GAMMA_LAKE_ERR_INVALID_ARGUMENT if a name appears twice.
 #[no_mangle]
 pub unsafe extern "C" fn gamma_lake_read_versions(
     lake: *const GammaLake,
@@ -1132,9 +1132,9 @@ pub unsafe extern "C" fn gamma_lake_restore(lake: *const GammaLake, at_micros: i
     guard(|| lake_ref(lake)?.restore(at_micros))
 }
 
-/// The comment and tags of each (features[i], table_addrs[i]), i < n, as columns
-/// feature_name, table_addr, comment (null when unset) and tags (list of strings, empty when
-/// unset), one row per pair in order.
+/// The comment and tags of each of the n features in the table at the same index of
+/// table_addrs, as columns feature_name, table_addr, comment (null when unset) and tags (list
+/// of strings, empty when unset), one row per pair in order.
 #[no_mangle]
 pub unsafe extern "C" fn gamma_lake_annotations(
     lake: *const GammaLake,
