@@ -10,36 +10,26 @@ use gamma_lake::arrow::array::{ArrayRef, AsArray, Float64Array, Int64Array, Stri
 use gamma_lake::arrow::compute::concat_batches;
 use gamma_lake::arrow::datatypes::{DataType, Field, Float64Type, Int64Type, Schema};
 use gamma_lake::arrow::record_batch::RecordBatch;
-use gamma_lake::{
-    AddOptions, BatchStream, Dnf, Error, FeatureTable, Lake, LakeOptions, MemoryStore, OverlapMode,
-    SignalType,
-};
+use gamma_lake::{AddOptions, BatchStream, Dnf, Error, FeatureTable, Lake, LakeOptions, MemoryStore, OverlapMode, SignalType};
 use tokio::runtime::Runtime;
 
 const FEATURES: [&str; 5] = ["f", "g", "h", "x", "s"];
 
 fn frame(rows: &[(i64, &str)], features: &[(&str, f64)]) -> RecordBatch {
-    let mut fields = vec![
-        Field::new("ts", DataType::Int64, true),
-        Field::new("sym", DataType::Utf8, true),
-    ];
+    let mut fields = vec![Field::new("ts", DataType::Int64, true), Field::new("sym", DataType::Utf8, true)];
     let mut columns: Vec<ArrayRef> = vec![
         Arc::new(Int64Array::from_iter_values(rows.iter().map(|r| r.0))),
         Arc::new(StringArray::from_iter_values(rows.iter().map(|r| r.1))),
     ];
     for (name, scale) in features {
         fields.push(Field::new(*name, DataType::Float64, true));
-        columns.push(Arc::new(Float64Array::from_iter_values(
-            rows.iter().map(|r| r.0 as f64 * scale),
-        )));
+        columns.push(Arc::new(Float64Array::from_iter_values(rows.iter().map(|r| r.0 as f64 * scale))));
     }
     RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap()
 }
 
 fn keys(ts: impl IntoIterator<Item = i64>) -> Vec<(i64, &'static str)> {
-    ts.into_iter()
-        .flat_map(|t| ["a", "b"].map(move |s| (t, s)))
-        .collect()
+    ts.into_iter().flat_map(|t| ["a", "b"].map(move |s| (t, s))).collect()
 }
 
 fn add(lake: &Lake, batch: RecordBatch, signal_type: SignalType, params: Option<&str>) {
@@ -52,37 +42,18 @@ fn add(lake: &Lake, batch: RecordBatch, signal_type: SignalType, params: Option<
 /// Dense `f` and `g` in one table over ts 1..=6, dense `h` over 1..=4 (shorter than the
 /// index), backward as-of `x` and sparse `s`.
 fn lake(validate: bool) -> Lake {
-    let index = Schema::new(vec![
-        Field::new("ts", DataType::Int64, true),
-        Field::new("sym", DataType::Utf8, true),
-    ]);
+    let index = Schema::new(vec![Field::new("ts", DataType::Int64, true), Field::new("sym", DataType::Utf8, true)]);
     let mut options = LakeOptions::default();
     options.primary_sort_key = "ts".into();
     options.validate = validate;
     options.batch_size = 3;
-    let lake =
-        Lake::create_with_store(Arc::new(MemoryStore::new()), Arc::new(index), options).unwrap();
+    let lake = Lake::create_with_store(Arc::new(MemoryStore::new()), Arc::new(index), options).unwrap();
     let dense = SignalType::Feature;
-    add(
-        &lake,
-        frame(&keys(1..=6), &[("f", 1.0), ("g", 2.0)]),
-        dense,
-        None,
-    );
+    add(&lake, frame(&keys(1..=6), &[("f", 1.0), ("g", 2.0)]), dense, None);
     add(&lake, frame(&keys(1..=4), &[("h", 3.0)]), dense, None);
     let backward = Some(r#"{"strategy": "backward"}"#);
-    add(
-        &lake,
-        frame(&[(2, "a"), (5, "b")], &[("x", 10.0)]),
-        SignalType::AsOf,
-        backward,
-    );
-    add(
-        &lake,
-        frame(&[(3, "a"), (6, "b")], &[("s", 1.0)]),
-        SignalType::Sparse,
-        None,
-    );
+    add(&lake, frame(&[(2, "a"), (5, "b")], &[("x", 10.0)]), SignalType::AsOf, backward);
+    add(&lake, frame(&[(3, "a"), (6, "b")], &[("s", 1.0)]), SignalType::Sparse, None);
     lake
 }
 
@@ -104,10 +75,7 @@ fn session(lake: &Lake, features: &[&str]) -> SessionContext {
 }
 
 fn runtime() -> Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
 }
 
 async fn sql(ctx: &SessionContext, query: &str) -> RecordBatch {
@@ -117,13 +85,7 @@ async fn sql(ctx: &SessionContext, query: &str) -> RecordBatch {
 }
 
 async fn plan(ctx: &SessionContext, query: &str) -> String {
-    let physical = ctx
-        .sql(query)
-        .await
-        .unwrap()
-        .create_physical_plan()
-        .await
-        .unwrap();
+    let physical = ctx.sql(query).await.unwrap().create_physical_plan().await.unwrap();
     let text = displayable(physical.as_ref()).indent(true).to_string();
     text
 }
@@ -160,13 +122,8 @@ fn pushed_filters_give_the_rows_of_the_unfiltered_read() {
                 "(ts = 1 OR ts = 3) AND (sym = 'a' OR sym > 'a')",
             ];
             let kept = ["ts % 2 = 0", "f > 2.5", "length(sym) = 1"];
-            for (filter, expect_pushed) in pushed
-                .iter()
-                .map(|f| (f, true))
-                .chain(kept.iter().map(|f| (f, false)))
-            {
-                let query =
-                    |table| format!("SELECT * FROM {table} WHERE {filter} ORDER BY ts, sym");
+            for (filter, expect_pushed) in pushed.iter().map(|f| (f, true)).chain(kept.iter().map(|f| (f, false))) {
+                let query = |table| format!("SELECT * FROM {table} WHERE {filter} ORDER BY ts, sym");
                 let ours = sql(&ctx, &query("t")).await;
                 let read = sql(&ctx, &query("m")).await;
                 assert_eq!(ours, read, "{filter}");
@@ -189,11 +146,7 @@ fn projection_reads_only_the_projected_features_and_keeps_every_row() {
             "SELECT g, f FROM {} WHERE ts > 4 ORDER BY ts, sym",
         ] {
             let query = |table: &str| template.replace("{}", table);
-            assert_eq!(
-                sql(&ctx, &query("t")).await,
-                sql(&ctx, &query("m")).await,
-                "{template}"
-            );
+            assert_eq!(sql(&ctx, &query("t")).await, sql(&ctx, &query("m")).await, "{template}");
         }
         let text = plan(&ctx, "SELECT h FROM t").await;
         assert!(text.contains("features=[h], projection=[h]"), "{text}");
@@ -239,28 +192,19 @@ fn the_table_reads_its_versions_with_their_current_contents() {
     assert_eq!(totals(&ctx), (42.0, 12));
 
     // Appended rows are in the same table.
-    add(
-        &lake,
-        frame(&keys(7..=7), &[("f", 1.0)]),
-        SignalType::Feature,
-        None,
-    );
+    add(&lake, frame(&keys(7..=7), &[("f", 1.0)]), SignalType::Feature, None);
     assert_eq!(totals(&ctx), (56.0, 14));
     // A merge-mode overwrite also writes the same table.
     let mut merge = AddOptions::default();
     merge.overlap_mode = OverlapMode::Merge;
-    lake.add(vec![frame(&keys(1..=1), &[("f", 101.0)])], &merge)
-        .unwrap();
+    lake.add(vec![frame(&keys(1..=1), &[("f", 101.0)])], &merge).unwrap();
     assert_eq!(totals(&ctx), (256.0, 14));
     // A copy-mode overwrite writes a new version, which only a new table reads.
     let copy = AddOptions::default();
-    lake.add(vec![frame(&keys(1..=1), &[("f", 1001.0)])], &copy)
-        .unwrap();
+    lake.add(vec![frame(&keys(1..=1), &[("f", 1001.0)])], &copy).unwrap();
     assert_eq!(totals(&ctx), (256.0, 14));
     let fresh = SessionContext::new();
-    fresh
-        .register_table("t", Arc::new(lake.feature_table(&["f"], &[]).unwrap()))
-        .unwrap();
+    fresh.register_table("t", Arc::new(lake.feature_table(&["f"], &[]).unwrap())).unwrap();
     assert_eq!(totals(&fresh), (2056.0, 14));
     assert_eq!(table.features()[0].name, "f");
 }
@@ -287,13 +231,7 @@ fn a_dropped_query_stops_and_others_still_run() {
     let rt = runtime();
     rt.block_on(async {
         use futures::StreamExt;
-        let mut stream = ctx
-            .sql("SELECT * FROM t")
-            .await
-            .unwrap()
-            .execute_stream()
-            .await
-            .unwrap();
+        let mut stream = ctx.sql("SELECT * FROM t").await.unwrap().execute_stream().await.unwrap();
         let first = stream.next().await.unwrap().unwrap();
         assert_eq!(first.num_rows(), 3);
         drop(stream);
