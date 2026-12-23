@@ -484,7 +484,10 @@ impl TableStore for DeltaStore {
                 .to_string(),
             None => url.to_string(),
         };
-        Ok(location.trim_end_matches('/').to_string())
+        // Local directories end in the platform's separator, `\` on Windows.
+        Ok(location
+            .trim_end_matches(std::path::is_separator)
+            .to_string())
     }
 
     async fn open(&self, name: &str) -> Result<Option<Box<dyn StoredTable>>> {

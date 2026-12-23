@@ -31,13 +31,13 @@ OLD_ENGINE_BUGS = {"all_new_keys_after_coverage", "overlap_copy", "new_key_at_co
 OLD_SRC = os.environ.get("GAMMA_LAKE_OLD_SRC")
 _RUNNER = textwrap.dedent(
     """
-    import json, sys
+    import json, os, sys
     import polars as pl
     import gammalake
     from gammalake import GammaFeatureLake
 
     path, ops, src = sys.argv[1], json.loads(sys.argv[2]), sys.argv[3]
-    assert gammalake.__file__.startswith(src), gammalake.__file__
+    assert os.path.normcase(gammalake.__file__).startswith(os.path.normcase(os.path.abspath(src))), gammalake.__file__
     for op in ops:
         lake = GammaFeatureLake(base_path=path)
         args = [pl.read_parquet(op["frame"])] if "frame" in op else op.get("args", [])
