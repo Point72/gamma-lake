@@ -399,3 +399,6 @@ Check out the [contribution guide](https://github.com/Point72/gamma-lake/wiki/Co
 ## License
 
 Apache-2.0 — see [LICENSE](LICENSE) for details.
+
+> [!NOTE]
+> This library was generated using [copier](https://copier.readthedocs.io/en/stable/) from the [Base Python Project Template repository](https://github.com/python-project-templates/base).

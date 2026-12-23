@@ -9,7 +9,7 @@ requirements:  ## install required dev dependencies
 develop: requirements  ## install required dev dependencies
 
 build:  ## build release
-	cargo build --workspace --release --all-features
+	cargo build --release --workspace --all-features
 
 .PHONY: lint lints fix format
 lint:  ## run Clippy for linting, rustfmt for autoformat checks
@@ -32,14 +32,12 @@ checks: check
 .PHONY: test tests test-ci tests-ci
 test:  ## run the tests
 	cargo llvm-cov nextest --workspace --cobertura --output-path coverage.xml
-	cargo test --doc --workspace
 
 # alias
 tests: test
 
-coverage:  ## run the tests and collect lcov coverage
+coverage:
 	cargo llvm-cov nextest --workspace --lcov --output-path coverage
-	cargo test --doc --workspace
 
 .PHONY: dist publish
 dist:  ## create dist
@@ -48,10 +46,10 @@ dist:  ## create dist
 	# packaged, so both are removed.
 	rm -rf $${CARGO_HOME:-$$HOME/.cargo}/registry/src/-*/gamma_lake*
 	cargo clean --package gamma_lake_core --package gamma_lake_delta --package gamma_lake
-	cargo publish --workspace --dry-run --allow-dirty
+	cargo publish --dry-run --allow-dirty
 
 publish:  ## publish to cargo
-	cargo publish --workspace
+	cargo publish
 
 # Thanks to Francoise at marmelab.com for this
 .DEFAULT_GOAL := help

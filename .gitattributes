@@ -8,3 +8,4 @@ Makefile linguist-documentation
 *.rs text=auto eol=lf
 *.toml text=auto eol=lf
 *.yaml text=auto eol=lf
+

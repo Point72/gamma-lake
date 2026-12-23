@@ -1,3 +1,6 @@
+#########
+# BUILD #
+#########
 .PHONY: develop-py develop-rs develop
 develop-py:
 	uv pip install -e .[develop]
@@ -29,6 +32,9 @@ build: build-rs build-py  ## build the project
 install:  ## install python library
 	uv pip install .
 
+#########
+# LINTS #
+#########
 .PHONY: lint-py lint-rs lint-docs lint lints
 lint-py:  ## run python linter with ruff
 	python -m ruff check gammalake
@@ -36,8 +42,6 @@ lint-py:  ## run python linter with ruff
 
 lint-rs:  ## run rust linter
 	make -C rust lint
-	cargo clippy --all-features
-	cargo fmt -- --check
 
 lint-docs:  ## lint docs with mdformat and codespell
 	python -m mdformat --check README.md $(wildcard docs/src) docs/wiki/
@@ -45,6 +49,7 @@ lint-docs:  ## lint docs with mdformat and codespell
 
 lint: lint-rs lint-py lint-docs  ## run project linters
 
+# alias
 lints: lint
 
 .PHONY: fix-py fix-rs fix-docs fix format
@@ -54,7 +59,6 @@ fix-py:  ## fix python formatting with ruff
 
 fix-rs:  ## fix rust formatting
 	make -C rust fix
-	cargo fmt
 
 fix-docs:  ## autoformat docs with mdformat and codespell
 	python -m mdformat README.md $(wildcard docs/src) docs/wiki/
@@ -62,8 +66,12 @@ fix-docs:  ## autoformat docs with mdformat and codespell
 
 fix: fix-rs fix-py fix-docs  ## run project autoformatters
 
+# alias
 format: fix
 
+################
+# Other Checks #
+################
 .PHONY: check-dist check-types checks check
 
 check-dist:  ## check python sdist and wheel with check-dist
@@ -72,14 +80,20 @@ check-dist:  ## check python sdist and wheel with check-dist
 check-types:  ## check python types with ty
 	python -m ty check
 
+# check-types is left out: ty reports 158 diagnostics in the existing Python code.
 checks: check-dist
 
+# alias
 check: checks
 
+#########
+# TESTS #
+#########
 .PHONY: test-py tests-py coverage-py
 test-py: old-engine  ## run python tests
 	GAMMA_LAKE_OLD_SRC=$(OLD_SRC) python -m pytest -v gammalake/tests
 
+# alias
 tests-py: test-py
 
 coverage-py: old-engine  ## run python tests and collect test coverage
@@ -89,6 +103,7 @@ coverage-py: old-engine  ## run python tests and collect test coverage
 test-rs: fixtures  ## run rust tests
 	make -C rust test
 
+# alias
 tests-rs: test-rs
 
 coverage-rs: fixtures  ## run rust tests and collect test coverage
@@ -125,8 +140,12 @@ test: test-py test-rs  ## run all tests
 
 coverage: coverage-py coverage-rs  ## run all tests and collect test coverage
 
+# alias
 tests: test
 
+###########
+# VERSION #
+###########
 .PHONY: show-version patch minor major
 
 show-version:  ## show current library version
@@ -141,6 +160,9 @@ minor:  ## bump a minor version
 major:  ## bump a major version
 	@bump-my-version bump major
 
+########
+# DIST #
+########
 .PHONY: dist-py-wheel dist-py-sdist dist-rs dist-check dist publish
 
 dist-py-wheel:  ## build python wheel
@@ -155,10 +177,13 @@ dist-rs:  ## build rust dists
 dist-check:  ## run python dist checker with twine
 	python -m twine check dist/*
 
-dist: clean dist-rs dist-py-wheel dist-py-sdist dist-check  ## build all dists
+dist: clean build dist-rs dist-py-wheel dist-py-sdist dist-check  ## build all dists
 
 publish: dist  ## publish python assets
 
+#########
+# CLEAN #
+#########
 .PHONY: deep-clean clean
 
 deep-clean: ## clean everything from the repository
@@ -167,6 +192,7 @@ deep-clean: ## clean everything from the repository
 clean: ## clean the repository
 	rm -rf .coverage coverage cover htmlcov logs build dist *.egg-info
 
+############################################################################################
 
 .PHONY: help
 
