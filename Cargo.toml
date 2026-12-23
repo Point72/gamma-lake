@@ -21,4 +21,6 @@ datafusion-ffi = "=55.2.0"
 
 [profile.release]
 panic = 'abort'
-lto = true
+# Thin, unlike the template: fat LTO of the extension, which holds the whole engine, peaks at about 12 GB and
+# runs CI runners out of memory.
+lto = "thin"
