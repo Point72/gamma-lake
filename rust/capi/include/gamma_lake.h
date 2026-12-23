@@ -397,6 +397,11 @@ typedef struct GammaLakeOptions {
    * NULL, or a lock held around every commit to one table; see GammaLakeLock.
    */
   const struct GammaLakeLock *lock;
+  /**
+   * 0; nonzero sets memory_limit even when it is 0, a limit that leaves every sort the
+   * smallest share.
+   */
+  int32_t has_memory_limit;
 } GammaLakeOptions;
 
 /**
