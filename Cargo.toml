@@ -29,6 +29,4 @@ direct = ["dep:gamma_lake", "dep:datafusion-ffi"]
 
 [profile.release]
 panic = 'abort'
-# Thin, unlike the template: fat LTO of the extension, which holds the whole engine, peaks at about 12 GB and
-# runs CI runners out of memory.
-lto = "thin"
+lto = true
