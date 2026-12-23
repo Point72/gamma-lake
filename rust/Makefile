@@ -62,10 +62,13 @@ dist:  ## create dist
 	# packaged, so both are removed.
 	rm -rf $${CARGO_HOME:-$$HOME/.cargo}/registry/src/-*/gamma_lake*
 	cargo clean --package gamma_lake --package gamma_lake_capi
-	cargo publish --dry-run --allow-dirty
+	# Unlike the template, --workspace: without it cargo packages and verifies only the root crate, gamma_lake,
+	# so gamma_lake_capi is never checked against the packaged gamma_lake.
+	cargo publish --workspace --dry-run --allow-dirty
 
+# Unlike the template, --workspace: without it cargo publishes only gamma_lake and skips gamma_lake_capi.
 publish:  ## publish to cargo
-	cargo publish
+	cargo publish --workspace
 
 # Thanks to Francoise at marmelab.com for this
 .DEFAULT_GOAL := help
