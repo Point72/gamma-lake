@@ -32,6 +32,13 @@ _MOVED_DELTA_OPTIONS = ("compression", "target_file_size")
 _VALIDATION_FILES = (__file__, *(os.path.join(os.path.dirname(module.__file__), "") for module in (ccflow, pydantic)))
 
 
+def _join(base_path: str, name: str) -> str:
+    """``name`` under ``base_path``, joined with ``/`` for URLs such as ``s3://``, which ``os.path.join`` joins with ``\\`` on Windows."""
+    if "://" in base_path:
+        return f"{base_path.rstrip('/')}/{name}"
+    return os.path.join(base_path, name)
+
+
 def _warn_moved(moved: Iterable[str]) -> None:
     """Warn that the ``moved`` options belong in ``delta_options``, at the first frame outside ``_VALIDATION_FILES``.
 
@@ -138,22 +145,22 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
     @property
     def index(self) -> str:
         """Convenience method to find the correct path for this feature store's index table."""
-        return os.path.join(self.base_path, self.index_path)
+        return _join(self.base_path, self.index_path)
 
     @property
     def feature_metadata(self) -> str:
         """Convenience method to find the correct path for this feature store's feature metadata table"""
-        return os.path.join(self.base_path, self.feature_metadata_path)
+        return _join(self.base_path, self.feature_metadata_path)
 
     @property
     def table_metadata(self) -> str:
         """Convenience method to find the correct path for this feature store's table metadata table"""
-        return os.path.join(self.base_path, self.table_metadata_path)
+        return _join(self.base_path, self.table_metadata_path)
 
     @property
     def transaction_log(self) -> str:
         """Convenience method to find the correct path for this feature store's transaction log table"""
-        return os.path.join(self.base_path, self.transaction_log_path)
+        return _join(self.base_path, self.transaction_log_path)
 
     @property
     def compression(self) -> str:
@@ -197,7 +204,7 @@ class GammaFeatureLake(BaseFeatureLake, BaseModel):
 
     def get_path(self, addr) -> str:
         """Convenience method to join a feature store's base path to a provided table address"""
-        return os.path.join(self.base_path, addr)
+        return _join(self.base_path, addr)
 
     def gen_table_addr(self) -> str:
         """Generate a feature-table address."""

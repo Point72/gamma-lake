@@ -163,8 +163,13 @@ fn every_commit_holds_the_lock_on_its_table_and_reads_take_none() {
         assert_eq!(acquired(&lock).len(), before);
         step("a restore", &|| lake.restore(created).unwrap());
         // Every target is a table of this lake.
-        let prefix = format!("{}/", location("index").strip_suffix("/index").unwrap());
-        assert!(acquired(&lock).iter().all(|t| t.starts_with(&prefix)));
+        let root = std::path::PathBuf::from(location("index"))
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        assert!(acquired(&lock)
+            .iter()
+            .all(|t| std::path::Path::new(t).starts_with(&root)));
     }
 }
 
@@ -202,7 +207,8 @@ fn lock_failures_fail_the_operation() {
 fn a_failed_release_after_a_commit_counts_the_table_as_committed() {
     // The first table a write commits, and a later one. The rollback restores them, and
     // fails to release them again.
-    for (fails, expected) in [("delta_", 1), ("/index", 2)] {
+    let index = if cfg!(windows) { "\\index" } else { "/index" };
+    for (fails, expected) in [("delta_", 1), (index, 2)] {
         let dir = TempDir::new().unwrap();
         let path = dir.path().to_str().unwrap();
         let lake = gamma_lake::create(
