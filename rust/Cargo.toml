@@ -16,8 +16,8 @@ categories = ["database", "science"]
 gamma_lake_core = { path = "core", version = "=0.2.0" }
 gamma_lake_delta = { path = "delta", version = "=0.2.0", default-features = false }
 # `arrow` and `datafusion` must be the versions deltalake uses.
-arrow = { version = "59", default-features = false, features = ["ffi"] }
-datafusion = { version = "55.2", default-features = false, features = ["recursive_protection"] }
+arrow = { version = "60", default-features = false, features = ["ffi"] }
+datafusion = { version = "56.0", default-features = false, features = ["recursive_protection"] }
 deltalake = { version = "=1.1.2", default-features = false, features = ["rustls", "datafusion"] }
 async-trait = "0.1"
 futures = "0.3"
