@@ -35,19 +35,19 @@ classifiers = [
 ]
 
 dependencies = [
-    "ccflow>=0.8",
+    "ccflow>=0.10.0",
     "numpy",
     "packaging",
-    "polars>=1.33.1",
-    "polars-io-tools>=0.2.6,<0.4",
-    "pyarrow>=16",
-    "pydantic>=2",
+    "polars>=2.2.0",
+    "polars-io-tools>=0.4.0,<0.5",
+    "pyarrow>=27.0.0",
+    "pydantic>=2.14.4",
 ]
 
 [project.optional-dependencies]
 # DataFusion SQL over feature tables. The major version must match the DataFusion that
 # gamma-lake is built with (through deltalake).
-datafusion = ["datafusion>=55,<56"]
+datafusion = ["datafusion>=56.0.0,<57"]
 develop = [
     "asv",
     "boto3",
@@ -63,7 +63,7 @@ develop = [
     "mdformat",
     "mdformat-myst",
     "mdformat-tables>=1",
-    "moto[server]>=5",
+    "moto[server]>=5.2.7",
     "pytest",
     "pytest-cov",
     "ruff",
